@@ -571,3 +571,204 @@ def apply_face_repairs(verts, uvs, faces, normals, drop_faces=None, flip_faces=N
         else:
             out_faces.append((a, b, c))
     return out_verts, out_uvs, out_faces, out_norms
+
+
+# Maximum edge length (metres, world space) for physical HAT ground triangles.
+# Kept safely below finalize_track.MAX_TERRAIN_HAT_SPAN (50 m) and
+# gmt_rf1.SLIVER_SPAN_LIMIT (50 m) so coarse AC grass/gravel runoff quads are
+# subdivided instead of dropped from collision FaceData (which punched
+# invisible holes where cars fell through rendered grass/sand).
+MAX_HAT_TRI_EDGE = 40.0
+# Skip subdividing corrupted hairline needle slivers (<0.5 m wide) or distant
+# background mountain polygons (>500 m) so existing HAT safety guards still
+# drop/cull them without multiplying useless triangles.
+MIN_SUBDIVIDE_ALTITUDE = 0.5
+MAX_SUBDIVIDE_EDGE = 500.0
+MAX_SUBDIVIDE_PASSES = 4
+
+HAT_BARRIER_PREFIXES = ("wall_", "twal_", "grdr_", "safer_")
+HAT_BARRIER_KEYS = ("WALL", "BARRIER", "GUARDRAIL", "TYREWALL", "SAFER", "FENCE")
+
+
+def is_hat_physical_row(row):
+    """Return True for physical non-barrier meshes that become HATTarget=True."""
+    if not row or not row.get("physical") or row.get("timing"):
+        return False
+    rf2_mat = (row.get("rf2_material") or "").lower()
+    if rf2_mat.startswith(HAT_BARRIER_PREFIXES):
+        return False
+    surf = (row.get("surface") or "").upper()
+    if any(surf.startswith(k) for k in HAT_BARRIER_KEYS):
+        return False
+    mesh = (row.get("mesh") or "").lstrip("0123456789").upper()
+    if any(mesh.startswith(k) for k in HAT_BARRIER_KEYS):
+        return False
+    return True
+
+
+def subdivide_large_triangles(verts, uvs, faces, normals,
+                              max_edge=MAX_HAT_TRI_EDGE,
+                              max_passes=MAX_SUBDIVIDE_PASSES,
+                              min_altitude=MIN_SUBDIVIDE_ALTITUDE,
+                              max_subdivide_edge=MAX_SUBDIVIDE_EDGE,
+                              linear_matrix=None):
+    """Subdivide oversized physical triangles crack-free so all edges stay <= max_edge.
+
+    Uses threshold-edge midpoint subdivision: every edge whose world-space length
+    exceeds ``max_edge`` is split at its exact midpoint (interpolating position,
+    UVs, and re-normalized vertex normals). Because edge splitting depends only
+    on the two endpoint positions, adjacent triangles sharing a long edge split
+    it at the exact same midpoint (zero T-junctions, exact winding and plane
+    preserved).
+
+    Corrupted hairline slivers (altitude < ``min_altitude``) and giant background
+    polygons (longest edge > ``max_subdivide_edge``) are left untouched so
+    downstream HAT safety filters still drop or cull them.
+    """
+    if not faces or max_edge <= 0.0 or max_passes <= 0:
+        return verts, uvs, faces, normals
+
+    max_edge_sq = float(max_edge) * float(max_edge)
+    max_sub_sq = float(max_subdivide_edge) * float(max_subdivide_edge)
+    min_alt = float(min_altitude)
+
+    if linear_matrix is not None:
+        m00, m01, m02 = linear_matrix[0][0], linear_matrix[0][1], linear_matrix[0][2]
+        m10, m11, m12 = linear_matrix[1][0], linear_matrix[1][1], linear_matrix[1][2]
+        m20, m21, m22 = linear_matrix[2][0], linear_matrix[2][1], linear_matrix[2][2]
+
+        def _world_vec(pa, pb):
+            dx = pb[0] - pa[0]
+            dy = pb[1] - pa[1]
+            dz = pb[2] - pa[2]
+            return (
+                m00 * dx + m01 * dy + m02 * dz,
+                m10 * dx + m11 * dy + m12 * dz,
+                m20 * dx + m21 * dy + m22 * dz,
+            )
+    else:
+        def _world_vec(pa, pb):
+            return (pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2])
+
+    def _dist_sq(pa, pb):
+        vx, vy, vz = _world_vec(pa, pb)
+        return vx * vx + vy * vy + vz * vz
+
+    # Fast scan: avoid copying anything when every triangle is already small.
+    needs_work = False
+    for a, b, c in faces:
+        pa, pb, pc = verts[a], verts[b], verts[c]
+        e0 = _dist_sq(pa, pb)
+        e1 = _dist_sq(pb, pc)
+        e2 = _dist_sq(pc, pa)
+        longest_sq = max(e0, e1, e2)
+        if max_edge_sq < longest_sq <= max_sub_sq:
+            needs_work = True
+            break
+    if not needs_work:
+        return verts, uvs, faces, normals
+
+    out_verts = list(verts)
+    out_uvs = list(uvs) if uvs is not None else None
+    out_norms = list(normals) if normals is not None else None
+    cur_faces = list(faces)
+
+    for _pass in range(max_passes):
+        mid_cache = {}
+        next_faces = []
+        split_any = False
+
+        def _midpoint(u, v):
+            key = (u, v) if u < v else (v, u)
+            idx = mid_cache.get(key)
+            if idx is not None:
+                return idx
+            idx = len(out_verts)
+            pu, pv = out_verts[u], out_verts[v]
+            out_verts.append((
+                (pu[0] + pv[0]) * 0.5,
+                (pu[1] + pv[1]) * 0.5,
+                (pu[2] + pv[2]) * 0.5,
+            ))
+            if out_uvs is not None:
+                uu, uv = out_uvs[u], out_uvs[v]
+                out_uvs.append(((uu[0] + uv[0]) * 0.5, (uu[1] + uv[1]) * 0.5))
+            if out_norms is not None:
+                nu, nv = out_norms[u], out_norms[v]
+                nx, ny, nz = nu[0] + nv[0], nu[1] + nv[1], nu[2] + nv[2]
+                nl = math.sqrt(nx * nx + ny * ny + nz * nz)
+                if nl > 1e-9:
+                    out_norms.append((nx / nl, ny / nl, nz / nl))
+                else:
+                    out_norms.append(nu)
+            mid_cache[key] = idx
+            return idx
+
+        for a, b, c in cur_faces:
+            pa, pb, pc = out_verts[a], out_verts[b], out_verts[c]
+            vab = _world_vec(pa, pb)
+            vbc = _world_vec(pb, pc)
+            vca = _world_vec(pc, pa)
+            e0 = vab[0] * vab[0] + vab[1] * vab[1] + vab[2] * vab[2]
+            e1 = vbc[0] * vbc[0] + vbc[1] * vbc[1] + vbc[2] * vbc[2]
+            e2 = vca[0] * vca[0] + vca[1] * vca[1] + vca[2] * vca[2]
+            longest_sq = max(e0, e1, e2)
+            if longest_sq <= max_edge_sq or longest_sq > max_sub_sq:
+                next_faces.append((a, b, c))
+                continue
+            # Check triangle altitude perpendicular to longest edge (world space)
+            # so degenerate hairline slivers stay untouched for HAT sliver culling.
+            cx = vab[1] * (-vca[2]) - vab[2] * (-vca[1])
+            cy = vab[2] * (-vca[0]) - vab[0] * (-vca[2])
+            cz = vab[0] * (-vca[1]) - vab[1] * (-vca[0])
+            twice_area = math.sqrt(cx * cx + cy * cy + cz * cz)
+            longest = math.sqrt(longest_sq)
+            if longest <= 1e-9 or (twice_area / longest) < min_alt:
+                next_faces.append((a, b, c))
+                continue
+
+            s0 = e0 > max_edge_sq
+            s1 = e1 > max_edge_sq
+            s2 = e2 > max_edge_sq
+            count = (1 if s0 else 0) + (1 if s1 else 0) + (1 if s2 else 0)
+            split_any = True
+
+            if count == 3:
+                mab = _midpoint(a, b)
+                mbc = _midpoint(b, c)
+                mca = _midpoint(c, a)
+                next_faces.append((a, mab, mca))
+                next_faces.append((mab, b, mbc))
+                next_faces.append((mca, mbc, c))
+                next_faces.append((mab, mbc, mca))
+            elif count == 2:
+                # Cyclically rotate so the unsplit edge is (b, c), preserving winding.
+                if not s0:
+                    a, b, c = c, a, b
+                elif not s2:
+                    a, b, c = b, c, a
+                mab = _midpoint(a, b)
+                mca = _midpoint(c, a)
+                next_faces.append((a, mab, mca))
+                # Split remaining quad (mab, b, c, mca) along its shorter diagonal.
+                if _dist_sq(out_verts[mab], out_verts[c]) <= _dist_sq(out_verts[b], out_verts[mca]):
+                    next_faces.append((mab, b, c))
+                    next_faces.append((mab, c, mca))
+                else:
+                    next_faces.append((mab, b, mca))
+                    next_faces.append((b, c, mca))
+            else:
+                # count == 1: cyclically rotate so the split edge is (a, b).
+                if s1:
+                    a, b, c = b, c, a
+                elif s2:
+                    a, b, c = c, a, b
+                mab = _midpoint(a, b)
+                next_faces.append((a, mab, c))
+                next_faces.append((mab, b, c))
+
+        cur_faces = next_faces
+        if not split_any:
+            break
+
+    return out_verts, out_uvs, cur_faces, out_norms

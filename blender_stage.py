@@ -1040,6 +1040,8 @@ def main():
     coarsen_meshes = 0
     coarsen_before = 0
     coarsen_after = 0
+    subdiv_meshes = 0
+    subdiv_added = 0
 
     for fi, path in enumerate(data["kn5"]):
         k = KN5(path, geometry=True, placement=data.get("placements", {}).get(path))
@@ -1127,6 +1129,19 @@ def main():
                         coarsen_meshes += 1
                         coarsen_before += ntri
                         coarsen_after += len(c_faces)
+            if mesh_coarsen.is_hat_physical_row(row):
+                lin3 = tuple(
+                    tuple(float(matrix[r][c]) for c in range(3))
+                    for r in range(3)
+                )
+                pre_sub = len(c_faces)
+                c_verts, c_uvs, c_faces, c_norms = mesh_coarsen.subdivide_large_triangles(
+                    c_verts, c_uvs, c_faces, c_norms,
+                    linear_matrix=lin3,
+                )
+                if len(c_faces) > pre_sub:
+                    subdiv_meshes += 1
+                    subdiv_added += len(c_faces) - pre_sub
             if row.get("backdrop"):
                 parts = list(split_geom(c_verts, c_uvs, c_faces, c_norms))
             else:
@@ -1301,6 +1316,10 @@ def main():
         tag = " shard %d/%d" % (shard + 1, shards) if shards > 1 else ""
         print("coarsened%s (%.2f): %d meshes, %d -> %d tris (-%.1f%%)"
               % (tag, coarsening, coarsen_meshes, coarsen_before, coarsen_after, pct))
+    if subdiv_meshes:
+        tag = " shard %d/%d" % (shard + 1, shards) if shards > 1 else ""
+        print("subdivided%s oversized HAT triangles on %d physical mesh(es) (+%d tris, max edge %.0fm)"
+              % (tag, subdiv_meshes, subdiv_added, mesh_coarsen.MAX_HAT_TRI_EDGE))
     print("EXPORTED %d of %d" % (len(exported), count))
 
 

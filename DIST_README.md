@@ -8,6 +8,7 @@ Converted tracks are automatically installed into the `out\` folder next to `ac2
 
 ### TBD
 
+- **Oversized physical HAT triangle subdivision (invisible off-road hole fix)**: Subdivides physical non-barrier ground triangles with edges `> 40 m` (up to `500 m`, crack-free midpoint splitting preserving UVs and normals) before GMT export so coarse grass and gravel runoff quads stay solid in AMS1's HAT instead of being stripped by the `> 50 m` HAT guard (e.g. Turn 1 runoff on `melbourne_1998`), while keeping hairline sliver and distant-terrain crash guards intact.
 - **CSP `[SHADER_REPLACEMENT_...]` multilayer resources & unified road surfaces**: Applies `RESOURCE_*` / `RESOURCE_TEXTURE_*` / `RESOURCE_FILE_*` texture bindings and specular/multilayer `PROP_*` overrides from `ext_config.ini` (reverting injected multilayer slots if a later rule switches away from multilayer), propagates `under_rubber` across sibling road materials sharing the same multilayer detail signature, and adds UV-scale/flatness fallbacks for short road strips (`<= 20 m`), fixing mismatched main-straight/start-finish road surfaces (e.g. `melbourne_1998`).
 
 ### 29 Nov 2026

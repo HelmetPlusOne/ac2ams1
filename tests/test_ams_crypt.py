@@ -2497,6 +2497,83 @@ class StandaloneCliTests(unittest.TestCase):
         )
         self.assertEqual(expanded, {"ROAD271", "ROADGRD", "ROADLARG"})
 
+    def test_subdivide_large_physical_triangles_prevents_hat_holes(self):
+        import numpy as np
+        import mesh_coarsen
+
+        # Classification: drivable/off-road physical meshes yes; barriers/timing/visual no
+        self.assertTrue(mesh_coarsen.is_hat_physical_row(
+            {"mesh": "1GRASS_008", "physical": True, "surface": "GRASS", "rf2_material": "gras_01"}))
+        self.assertTrue(mesh_coarsen.is_hat_physical_row(
+            {"mesh": "1SAND_007", "physical": True, "surface": "SAND", "rf2_material": "grvl_01"}))
+        self.assertFalse(mesh_coarsen.is_hat_physical_row(
+            {"mesh": "1WALL_003", "physical": True, "surface": "WALL", "rf2_material": "wall_01"}))
+        self.assertFalse(mesh_coarsen.is_hat_physical_row(
+            {"mesh": "VISROAD_001", "physical": False, "surface": None, "rf2_material": "ROAD271"}))
+        self.assertFalse(mesh_coarsen.is_hat_physical_row(
+            {"mesh": "xsector1", "physical": True, "timing": True, "rf2_material": "road_timing"}))
+
+        def _check_subdivided(verts, uvs, faces, norms, expected_area, lin=None):
+            ov, ou, of, on = mesh_coarsen.subdivide_large_triangles(
+                verts, uvs, faces, norms, linear_matrix=lin)
+            self.assertGreater(len(of), len(faces))
+            tot_area = 0.0
+            for a, b, c in of:
+                pa, pb, pc = np.asarray(ov[a]), np.asarray(ov[b]), np.asarray(ov[c])
+                if lin is not None:
+                    M = np.asarray(lin)
+                    wa, wb, wc = M @ pa, M @ pb, M @ pc
+                else:
+                    wa, wb, wc = pa, pb, pc
+                for p, q in ((wa, wb), (wb, wc), (wc, wa)):
+                    self.assertLessEqual(float(np.linalg.norm(q - p)), mesh_coarsen.MAX_HAT_TRI_EDGE + 1e-6)
+                cr = np.cross(wb - wa, wc - wa)
+                # Winding preserved (+Y upward)
+                self.assertGreater(float(cr[1]), 0.0)
+                tot_area += 0.5 * float(np.linalg.norm(cr))
+            self.assertAlmostEqual(tot_area, expected_area, places=3)
+            # Normals remain unit +Y
+            for n in on:
+                self.assertAlmostEqual(n[1], 1.0, places=5)
+            return ov, ou, of, on
+
+        # 1. Turn-1-style 70m x 35m grass quad (two tris sharing 78m diagonal)
+        verts_q = [(0.0, 0.0, 0.0), (0.0, 0.0, 35.0), (70.0, 0.0, 35.0), (70.0, 0.0, 0.0)]
+        uvs_q = [(0.0, 0.0), (0.0, 1.0), (2.0, 1.0), (2.0, 0.0)]
+        faces_q = [(0, 1, 2), (0, 2, 3)]
+        norms_q = [(0.0, 1.0, 0.0)] * 4
+        ov, ou, of, _ = _check_subdivided(verts_q, uvs_q, faces_q, norms_q, 70.0 * 35.0)
+        # UVs linearly match world position (u = x / 35, v = z / 35)
+        for p, uv in zip(ov, ou):
+            self.assertAlmostEqual(uv[0], p[0] / 35.0, places=5)
+            self.assertAlmostEqual(uv[1], p[2] / 35.0, places=5)
+
+        # 2. Turn-1-style 65m x 4m gravel strip (1SAND_007)
+        verts_s = [(0.0, 0.0, 0.0), (0.0, 0.0, 4.0), (65.0, 0.0, 4.0), (65.0, 0.0, 0.0)]
+        uvs_s = [(0.0, 0.0)] * 4
+        _check_subdivided(verts_s, uvs_s, [(0, 1, 2), (0, 2, 3)], [(0.0, 1.0, 0.0)] * 4, 65.0 * 4.0)
+
+        # 3. Large 198m x 78m infield grass triangle (needs multiple passes)
+        verts_big = [(0.0, 0.0, 0.0), (0.0, 0.0, 78.0), (198.0, 0.0, 0.0)]
+        _check_subdivided(verts_big, [(0.0, 0.0)] * 3, [(0, 1, 2)], [(0.0, 1.0, 0.0)] * 3, 0.5 * 198.0 * 78.0)
+
+        # 4. World-space scaling via linear_matrix (25m local * 2 = 50m world -> split)
+        verts_sc = [(0.0, 0.0, 0.0), (0.0, 0.0, 10.0), (25.0, 0.0, 0.0)]
+        lin2 = ((2.0, 0.0, 0.0), (0.0, 2.0, 0.0), (0.0, 0.0, 2.0))
+        _check_subdivided(verts_sc, [(0.0, 0.0)] * 3, [(0, 1, 2)], [(0.0, 1.0, 0.0)] * 3, 0.5 * 50.0 * 20.0, lin=lin2)
+
+        # 5. Corrupted hairline sliver (200m x 0.1m) is NOT subdivided (left for HAT sliver guard)
+        verts_sliv = [(0.0, 0.0, 0.0), (0.0, 0.0, 0.1), (200.0, 0.0, 0.0)]
+        _, _, of_sliv, _ = mesh_coarsen.subdivide_large_triangles(
+            verts_sliv, [(0.0, 0.0)] * 3, [(0, 1, 2)], [(0.0, 1.0, 0.0)] * 3)
+        self.assertEqual(len(of_sliv), 1)
+
+        # 6. Giant 1200m distant background triangle (>500m) is NOT subdivided
+        verts_far = [(0.0, 0.0, 0.0), (0.0, 0.0, 600.0), (1200.0, 0.0, 0.0)]
+        _, _, of_far, _ = mesh_coarsen.subdivide_large_triangles(
+            verts_far, [(0.0, 0.0)] * 3, [(0, 1, 2)], [(0.0, 1.0, 0.0)] * 3)
+        self.assertEqual(len(of_far), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
