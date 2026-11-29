@@ -6,8 +6,9 @@ Converted tracks are automatically installed into the `out\` folder next to `ac2
 
 ## Changelog
 
-### TBD
+### 29 Nov 2026
 
+- **Coincident same-normal face repair (flickering sign/billboard fix)**: Detects exact coincident same-normal triangles (`<= 2 mm` vertex match, `|dot| >= 0.99`) across non-physical rendered KN5 meshes — flipping unflipped back-face triangles (winding + vertex normals) on front/back sign clone pairs (e.g. flickering 100 m brake boards on `melbourne_1998`) and dropping exact same-material duplicate triangles.
 - **CSP `[ANIMATED_...]` `MOVE_ALONG` staged actor hiding (`ext_config.ini`)**: Hides `NODE` / `NODES_FOLLOWING` meshes declared in active CSP `[ANIMATED_...]` blocks with `MOVE_ALONG` (such as trains, trams, and ships parked at a rest/origin pose in the `.kn5` that CSP moves along a spline at runtime, e.g. `hw_hiroshima`), while leaving in-place animated props and path meshes untouched.
 - **CSP `[SHADER_REPLACEMENT_...]` transparency & shader support (`ext_config.ini`)**: Honors unconditional CSP `[SHADER_REPLACEMENT_...]` rules (`SHADER = ksTree` / `ksPerPixelAT*` / `ksPerPixelAlpha`, `BLEND_MODE = ALPHA_TEST` / `ALPHA_BLEND` / `OPAQUE`, `IS_TRANSPARENT`, `CAST_SHADOWS`, and `PROP_... = ksAlphaRef`) plus `material:` tokens in `[MESH_ADJUSTMENT]` `MESHES =`, fixing opaque black-cardboard trees, signs, and decals on CSP tracks whose KN5 materials are left opaque (e.g. `hw_hiroshima`).
 - **AIW single-cluster pit lane selection & `pitspots` cap**: Groups `AC_PIT_*` stalls into contiguous spatial clusters, selects the largest single pit area with smooth nearest-neighbour ordering, and caps `pitspots` to 60 — fixing load crashes on free-roam AC tracks with 100+ pit dummies scattered across multiple parking lots (e.g. `hw_hiroshima`).

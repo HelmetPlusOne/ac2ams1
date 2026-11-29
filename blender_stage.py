@@ -1089,7 +1089,17 @@ def main():
                 if node.normals and len(node.normals) == len(raw_verts)
                 else None
             )
-            c_verts, c_uvs, c_faces, c_norms = raw_verts, node.uvs, raw_faces, raw_n
+            raw_uvs = node.uvs
+            if row.get("drop_faces") or row.get("flip_faces"):
+                raw_verts, raw_uvs, raw_faces, raw_n = mesh_coarsen.apply_face_repairs(
+                    raw_verts, raw_uvs, raw_faces, raw_n,
+                    drop_faces=row.get("drop_faces"),
+                    flip_faces=row.get("flip_faces"),
+                )
+                ntri = len(raw_faces)
+                if not raw_faces:
+                    continue
+            c_verts, c_uvs, c_faces, c_norms = raw_verts, raw_uvs, raw_faces, raw_n
             if coarsening > 0.0:
                 bb_role = mesh_coarsen.classify_billboard_role(row, ntris=ntri)
                 bb_keep = mesh_coarsen.billboard_keep_ratio(coarsening, bb_role)
@@ -1100,7 +1110,7 @@ def main():
                         _min_k, max_comp_tris = mesh_coarsen.BILLBOARD_ROLES[bb_role]
                         c_verts, c_uvs, c_faces, c_norms = (
                             mesh_coarsen.thin_billboard_cards(
-                                raw_verts, node.uvs, raw_faces, raw_n,
+                                raw_verts, raw_uvs, raw_faces, raw_n,
                                 bb_keep, max_comp_tris=max_comp_tris,
                             )
                         )
@@ -1108,7 +1118,7 @@ def main():
                         is_visual = bool(row.get("render", True))
                         c_verts, c_uvs, c_faces, c_norms = (
                             mesh_coarsen.coarsen_geometry(
-                                raw_verts, node.uvs, raw_faces, raw_n, ratio,
+                                raw_verts, raw_uvs, raw_faces, raw_n, ratio,
                                 preserve_uvs=is_visual,
                                 preserve_normals=is_visual,
                             )
