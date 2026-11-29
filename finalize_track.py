@@ -850,19 +850,100 @@ def stage_skybox(stage_dir, locations, venue):
     )
 
 
-def _pit_gate_corners(pos, perp, half_width=8.0, height=8.0):
+def _pit_gate_corners(pos, perp, half_width=8.0, height=8.0,
+                      left_width=None, right_width=None, below=1.0):
     x, y, z = pos
     px, _py, pz = perp
     plen = (px * px + pz * pz) ** 0.5 or 1.0
     px, pz = px / plen, pz / plen
-    y0 = y - 1.0
+    lw = half_width if left_width is None else left_width
+    rw = half_width if right_width is None else right_width
+    y0 = y - below
     y1 = y + height
     return (
-        (x - px * half_width, y0, z - pz * half_width),
-        (x + px * half_width, y0, z + pz * half_width),
-        (x + px * half_width, y1, z + pz * half_width),
-        (x - px * half_width, y1, z - pz * half_width),
+        (x - px * lw, y0, z - pz * lw),
+        (x + px * rw, y0, z + pz * rw),
+        (x + px * rw, y1, z + pz * rw),
+        (x - px * lw, y1, z - pz * lw),
     )
+
+
+def stage_timing_gates(gmts_dir, aiw_path):
+    """Generate vertical double-sided xfinish/xsector1/xsector2 RF1 GMTs from the AIW.
+
+    Building timing planes directly in AMS1 world space from the AIW's
+    ``wp_score`` sector transitions guarantees exact placement (no double-X
+    mirroring), vertical double-sided collision geometry (``Y - 3..+15 m``)
+    that car bodies reliably cross, and wide ``xfinish`` coverage across both
+    the main straight and adjacent pit lane.
+    """
+    if not aiw_path or not os.path.isfile(aiw_path):
+        return 0
+    import gmt_rf1
+
+    with open(aiw_path, encoding="utf-8", errors="replace") as f:
+        txt = f.read()
+    main_wps = []   # (pos, perp, half_w, sector)
+    pit_pts = []    # (x, y, z)
+    for blk in txt.split("wp_pos=")[1:]:
+        pm = re.match(r"\(([-\d.]+),([-\d.]+),([-\d.]+)\)", blk)
+        if not pm:
+            continue
+        pos = tuple(float(v) for v in pm.groups())
+        if "wp_branchID=(1)" in blk:
+            pit_pts.append(pos)
+            continue
+        if "wp_branchID=(0)" not in blk:
+            continue
+        rm = re.search(r"wp_perp=\(([-\d.]+),([-\d.]+),([-\d.]+)\)", blk)
+        wm = re.search(r"wp_width=\(([-\d.]+),([-\d.]+),", blk)
+        sm = re.search(r"wp_score=\((\d+),", blk)
+        perp = tuple(float(v) for v in rm.groups()) if rm else (1.0, 0.0, 0.0)
+        half = max(float(wm.group(1)), float(wm.group(2))) if wm else 6.0
+        sec = int(sm.group(1)) if sm else -1
+        main_wps.append((pos, perp, half, sec))
+
+    n = len(main_wps)
+    if n < 3:
+        return 0
+
+    sec_idx = {}
+    for i, (_pos, _perp, _half, sec) in enumerate(main_wps):
+        if sec in (0, 1, 2) and sec not in sec_idx:
+            sec_idx[sec] = i
+    targets = (
+        ("xfinish", sec_idx.get(0, 0)),
+        ("xsector1", sec_idx.get(1, n // 3)),
+        ("xsector2", sec_idx.get(2, (2 * n) // 3)),
+    )
+
+    written = 0
+    for name, idx in targets:
+        pos, perp, half, _sec = main_wps[idx]
+        x, y, z = pos
+        px, _py, pz = perp
+        plen = (px * px + pz * pz) ** 0.5 or 1.0
+        px, pz = px / plen, pz / plen
+        fx, fz = pz, -px  # track forward tangent perpendicular to perp=(-fz, fx)
+        left_w = max(20.0, half + 10.0)
+        right_w = max(20.0, half + 10.0)
+        if name == "xfinish" and pit_pts:
+            for lx, _ly, lz in pit_pts:
+                dx, dz = lx - x, lz - z
+                if abs(dx * fx + dz * fz) <= 30.0:
+                    lat = dx * px + dz * pz
+                    if lat < 0.0:
+                        left_w = max(left_w, min(60.0, abs(lat) + 12.0))
+                    else:
+                        right_w = max(right_w, min(60.0, abs(lat) + 12.0))
+        corners = _pit_gate_corners(
+            pos, (px, 0.0, pz),
+            left_width=left_w, right_width=right_w, below=3.0, height=15.0,
+        )
+        with open(os.path.join(gmts_dir, name + ".gmt"), "wb") as f:
+            f.write(gmt_rf1.make_quad_rf1_gmt(name, corners, "_invisible.dds"))
+        written += 1
+    return written
 
 
 def stage_pit_gates(stage_dir, aiw_path):
@@ -1222,6 +1303,9 @@ def main():
         print("  road smooth disabled (road_smoothness=%s, effective road_smooth_sigma=0.0m)"
               % (args.road_smoothness,))
 
+    if has_aiw and not args.minimal:
+        stage_timing_gates(gmts, aiw)
+
     if args.strip_unused_gmt_data:
         collidable_gmts = {
             row["gmt"].lower()
@@ -1229,7 +1313,8 @@ def main():
             if (row.get("physical") and row["gmt"].lower() not in far_offroad)
             or row.get("timing")
         }
-        collidable_gmts.update({"xpitin.gmt", "xpitout.gmt"})
+        collidable_gmts.update({"xfinish.gmt", "xsector1.gmt", "xsector2.gmt",
+                                "xpitin.gmt", "xpitout.gmt"})
     else:
         collidable_gmts = None
     offroad_gmts = {

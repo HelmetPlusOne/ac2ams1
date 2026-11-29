@@ -2641,6 +2641,78 @@ class StandaloneCliTests(unittest.TestCase):
         self.assertAlmostEqual(pl_ang["lane"][1][0], 7.0, places=3)
         self.assertEqual(pl_ang["garages"], pl_ang["boxes"])
 
+    def test_timing_gates_are_vertical_double_sided_and_cover_track_and_pitlane(self):
+        import json
+        import make_aiw
+
+        with tempfile.TemporaryDirectory() as root:
+            # 1. make_aiw.write_sector_polys emits vertical double-sided planes in AMS1 space
+            wps = [(100.0, 1.0, float(i * 10), 6.0) for i in range(9)]
+            pl = {"lane": [(76.0, 1.0, float(i * 10), 0.0) for i in range(3)]}  # pit lane 24m to -X
+            sec_path = os.path.join(root, "sectors.json")
+            make_aiw.write_sector_polys(wps, sec_path, pl=pl)
+            specs = {s["name"]: s for s in json.load(open(sec_path))}
+            self.assertEqual(set(specs), {"xfinish", "xsector1", "xsector2"})
+            xf = specs["xfinish"]
+            self.assertEqual(len(xf["verts"]), 8)
+            self.assertEqual(len(xf["faces"]), 4)
+            xs = [v[0] for v in xf["verts"]]
+            ys = [v[1] for v in xf["verts"]]
+            # Spans vertically from y-3 to y+15 and covers both main straight (x=100) and pit lane (x=76)
+            self.assertAlmostEqual(min(ys), -2.0, places=3)
+            self.assertAlmostEqual(max(ys), 16.0, places=3)
+            self.assertLessEqual(min(xs), 70.0)
+            self.assertGreaterEqual(max(xs), 120.0)
+
+            # 2. finalize_track.stage_timing_gates generates exact vertical double-sided RF1 GMTs
+            aiw_lines = ["[Waypoint]"]
+            for i, (wx, wy, wz, _) in enumerate(wps):
+                sec = min(2, i // 3)
+                aiw_lines.extend([
+                    "wp_pos=(%.4f,%.4f,%.4f)" % (wx, wy, wz),
+                    "wp_perp=(-1.0000,0.0000,0.0000)",
+                    "wp_width=(6.000,6.000,4.000,4.000)",
+                    "wp_score=(%d,%.3f)" % (sec, i * 10.0),
+                    "wp_branchID=(0)",
+                ])
+            for lx, ly, lz, _ in pl["lane"]:
+                aiw_lines.extend([
+                    "wp_pos=(%.4f,%.4f,%.4f)" % (lx, ly, lz),
+                    "wp_perp=(-1.0000,0.0000,0.0000)",
+                    "wp_branchID=(1)",
+                ])
+            aiw_path = os.path.join(root, "track.AIW")
+            with open(aiw_path, "w", encoding="utf-8") as f:
+                f.write("\n".join(aiw_lines) + "\n")
+
+            gmts_dir = os.path.join(root, "gmt")
+            os.makedirs(gmts_dir)
+            written = finalize_track.stage_timing_gates(gmts_dir, aiw_path)
+            self.assertEqual(written, 3)
+
+            for gname, expected_z in (("xfinish", 0.0), ("xsector1", 30.0), ("xsector2", 60.0)):
+                d = open(os.path.join(gmts_dir, gname + ".gmt"), "rb").read()
+                self.assertTrue(gmt_rf1.is_rf1_gmt(d))
+                # 4 faces (double-sided vertical quad), 4 normals
+                _nm, _mo, nface, foff_r, nnorm, noff_r = struct.unpack_from("<6I", d, 0x174)
+                self.assertEqual((nface, nnorm), (4, 4))
+                corners = struct.unpack_from("<24f", d, 0x00C)
+                gxs, gys, gzs = corners[0::3], corners[1::3], corners[2::3]
+                self.assertAlmostEqual(min(gys), -2.0, places=2)
+                self.assertAlmostEqual(max(gys), 16.0, places=2)
+                self.assertAlmostEqual(min(gzs), expected_z, places=2)
+                self.assertAlmostEqual(max(gzs), expected_z, places=2)
+                self.assertLessEqual(min(gxs), 80.0)
+                self.assertGreaterEqual(max(gxs), 120.0)
+                if gname == "xfinish":
+                    # Pit lane at x=76 is well inside xfinish X range
+                    self.assertLessEqual(min(gxs), 66.0)
+                # Horizontal opposing normals (front +Z and back -Z, ny == 0)
+                nzs = [struct.unpack_from("<3f", d, noff_r + 4 + fi * 16)[2] for fi in range(4)]
+                nys = [abs(struct.unpack_from("<3f", d, noff_r + 4 + fi * 16)[1]) for fi in range(4)]
+                self.assertTrue(all(ny < 1e-4 for ny in nys))
+                self.assertTrue(any(nz > 0.9 for nz in nzs) and any(nz < -0.9 for nz in nzs))
+
 
 if __name__ == "__main__":
     unittest.main()

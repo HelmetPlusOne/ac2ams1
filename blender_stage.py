@@ -1272,9 +1272,12 @@ def main():
             node.image = clear_img
         for spec in json.load(open(extras_path)):
             verts = [tuple(v) for v in spec["verts"]]
-            uvs = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+            base_uvs = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+            uvs = (base_uvs * ((len(verts) + 3) // 4))[:len(verts)]
             geom = (verts, uvs, [tuple(f) for f in spec["faces"]])
-            empty, ob = build_mesh(geom, AC_TO_RF2, spec["name"],
+            # sectors.json is already in AMS1/rF2 world space (mirrored once by
+            # make_aiw.py): use YZ_SWAP without MIRROR so X is not flipped back.
+            empty, ob = build_mesh(geom, YZ_SWAP, spec["name"],
                                    trig_mat, template_empty, template_ob, coll)
             for o in bpy.data.objects:
                 o.select_set(False)
