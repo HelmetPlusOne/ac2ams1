@@ -2713,6 +2713,164 @@ class StandaloneCliTests(unittest.TestCase):
                 self.assertTrue(all(ny < 1e-4 for ny in nys))
                 self.assertTrue(any(nz > 0.9 for nz in nzs) and any(nz < -0.9 for nz in nzs))
 
+    def test_make_aiw_right_perp_corridors_walls_multipath_and_pits(self):
+        import math
+        import numpy as np
+        import convert_track
+        import make_aiw
+
+        # 1. AMS1 left-handed RIGHT perpendicular: facing +X -> (0, -1), facing +Z -> (+1, 0)
+        self.assertEqual(make_aiw.ams1_right_xz(1.0, 0.0), (0.0, -1.0))
+        self.assertEqual(make_aiw.ams1_right_xz(0.0, 1.0), (1.0, 0.0))
+
+        # 2. Paved surface filter excludes DIRT/CURB/DRIVEWAY/PARKING/PIT while keeping high-grip ROAD
+        surf = {
+            "ROAD": {"valid": True, "friction": 0.97},
+            "DIRT": {"valid": True, "friction": 0.60},
+            "CURB": {"valid": True, "friction": 0.85},
+            "DRIVEWAY": {"valid": True, "friction": 0.97},
+            "PARKING": {"valid": True, "friction": 0.97},
+            "PITLANE": {"valid": True, "friction": 0.97, "is_pitlane": True},
+        }
+        self.assertEqual(make_aiw.paved_surface_keys(surf, convert_track.key_stem), {"ROAD"})
+
+        # 3. Side-road spike suppression removes transient 18 m widening on a 6 m highway
+        w_r = [3.0] * 60
+        for k in range(25, 31):
+            w_r[k] = 18.0
+        sr = make_aiw.suppress_side_road_spikes(w_r, closed=False)
+        self.assertLessEqual(max(sr), 4.05)
+
+        # 4. Synthetic 90-deg right turn road (width 6 m: +-3 m), vertical wall at +3.2 m right,
+        #    steep cliff drop at -3.2 m left, plus bridge overhead (3D WallProbe must ignore high beam).
+        road_tris = make_aiw.TriangleBuffer()
+        solid_tris = make_aiw.TriangleBuffer()
+
+        def add_quad(buf, p0, p1, p2, p3):
+            recs = np.array([
+                [p0[0], p0[2], p1[0], p1[2], p2[0], p2[2], p0[1], p1[1], p2[1]],
+                [p0[0], p0[2], p2[0], p2[2], p3[0], p3[2], p0[1], p2[1], p3[1]],
+            ], dtype=np.float64)
+            buf.extend(recs)
+
+        spine = []
+        for s in range(0, 50, 2):
+            spine.append((float(s), 0.0, 0.0))
+        for deg in range(5, 95, 5):
+            th = math.radians(deg)
+            spine.append((50.0 + 25.0 * math.sin(th), 0.0, -25.0 * (1.0 - math.cos(th))))
+        for s in range(2, 50, 2):
+            spine.append((75.0, 0.0, -25.0 - float(s)))
+
+        for i in range(len(spine) - 1):
+            a, b = spine[i], spine[i + 1]
+            rx, rz = make_aiw.ams1_right_xz(b[0] - a[0], b[2] - a[2])
+            p0 = (a[0] - 3.0 * rx, 0.0, a[2] - 3.0 * rz)
+            p1 = (a[0] + 3.0 * rx, 0.0, a[2] + 3.0 * rz)
+            p2 = (b[0] + 3.0 * rx, 0.0, b[2] + 3.0 * rz)
+            p3 = (b[0] - 3.0 * rx, 0.0, b[2] - 3.0 * rz)
+            add_quad(road_tris, p0, p1, p2, p3)
+            add_quad(solid_tris, p0, p1, p2, p3)
+            # Vertical wall at +3.2 m on RIGHT
+            w0 = (a[0] + 3.2 * rx, 0.0, a[2] + 3.2 * rz)
+            w1 = (b[0] + 3.2 * rx, 0.0, b[2] + 3.2 * rz)
+            w2 = (b[0] + 3.2 * rx, 2.5, b[2] + 3.2 * rz)
+            w3 = (a[0] + 3.2 * rx, 2.5, a[2] + 3.2 * rz)
+            add_quad(solid_tris, w0, w1, w2, w3)
+            # Steep cliff drop on LEFT from -3.0 m to -5.0 m
+            c0 = (a[0] - 3.0 * rx, 0.0, a[2] - 3.0 * rz)
+            c1 = (a[0] - 5.0 * rx, -2.0, a[2] - 5.0 * rz)
+            c2 = (b[0] - 5.0 * rx, -2.0, b[2] - 5.0 * rz)
+            c3 = (b[0] - 3.0 * rx, 0.0, b[2] - 3.0 * rz)
+            add_quad(solid_tris, c0, c1, c2, c3)
+
+        # Bridge gantry vertical sign 5 m above the road at x=20 must NOT trigger 3D WallProbe
+        add_quad(
+            solid_tris,
+            (20.0, 5.0, -3.0), (20.0, 5.0, 3.0),
+            (20.0, 7.0, 3.0), (20.0, 7.0, -3.0),
+        )
+
+        # Off-center guide line floating +0.45 m above road and hugging +2.0 m right
+        guide = []
+        for i in range(len(spine)):
+            a = spine[max(0, i - 1)]
+            b = spine[min(len(spine) - 1, i + 1)]
+            rx, rz = make_aiw.ams1_right_xz(b[0] - a[0], b[2] - a[2])
+            guide.append((spine[i][0] + 2.0 * rx, 0.45, spine[i][2] + 2.0 * rz))
+
+        rp = make_aiw.SurfaceProbe(road_tris, cell=6.0)
+        sp = make_aiw.SurfaceProbe(solid_tris, cell=6.0)
+        wp = make_aiw.WallProbe(solid_tris, cell=6.0)
+        # Verify 3D WallProbe does not false-hit the elevated bridge beam at y=5..7m
+        self.assertGreater(wp.raycast(20.0, 0.0, 0.0, 0.0, 1.0, max_dist=10.0), 9.0)
+
+        wps, meta, _tot, is_open, _gw = make_aiw.build_track_waypoints(
+            guide, rp, sp, wp, spacing=4.5
+        )
+        self.assertTrue(is_open)
+        stage_meta = [m for m in meta if m["road_l"] < 3.9]
+        self.assertGreater(len(stage_meta), 20)
+        for idx in range(3, len(stage_meta) - 3):
+            x, y, z, _h = wps[idx]
+            m = meta[idx]
+            self.assertAlmostEqual(y, 0.0, delta=0.05)
+            self.assertLessEqual(m["road_l"], m["far_l"] + 1e-6)
+            self.assertLessEqual(m["far_l"], m["coll_l"] + 1e-6)
+            self.assertLessEqual(m["road_r"], m["far_r"] + 1e-6)
+            self.assertLessEqual(m["far_r"], m["coll_r"] + 1e-6)
+            self.assertLessEqual(m["coll_r"], 3.6)
+            self.assertLessEqual(m["coll_l"], 3.6)
+            self.assertGreaterEqual(m["road_l"] + m["dry_lat"], 1.5)
+            self.assertGreaterEqual(m["road_r"] - m["dry_lat"], 1.5)
+            nx, _, nz, _ = wps[idx + 1]
+            ex, ez = make_aiw.ams1_right_xz(nx - x, nz - z)
+            self.assertGreater(m["perp"][0] * ex + m["perp"][2] * ez, 0.95)
+            self.assertGreater(m["normal"][1], 0.95)
+
+        # 5. AMS1 wp_multipathlat: non-crossing grid lanes bracket dry_lat inside road edges
+        starts = [((15.0 - 4.0 * i, 0.0, 1.5 if i % 2 else -1.5), math.pi / 2.0, "AC_START_%d" % i)
+                  for i in range(4)]
+        mp_lanes, mp_active = make_aiw.start_grid_path_offsets(wps, starts, wp_meta=meta)
+        self.assertEqual(len(mp_lanes), len(wps))
+        self.assertGreater(mp_active, 0)
+        for m, (ml, mr) in zip(meta[:len(stage_meta)], mp_lanes[:len(stage_meta)]):
+            self.assertLessEqual(ml, m["dry_lat"] + 1e-6)
+            self.assertGreaterEqual(mr, m["dry_lat"] - 1e-6)
+            self.assertGreaterEqual(ml, -m["road_l"] - 1e-6)
+            self.assertLessEqual(mr, m["road_r"] + 1e-6)
+
+        # 6. 2-row staggered parallel pit lane (Battenbergring pattern): stays smooth
+        #    along one constant lateral line clear of the main track (no zig-zag).
+        class _PitGround:
+            def on_road(self, x, z):
+                return -12.0 <= x <= 5.0 and -20.0 <= z <= 120.0
+            def height(self, x, z, fb):
+                return fb
+
+        main_wps = [(0.0, 0.0, float(z), 3.9) for z in range(-20, 120, 5)]
+        staggered_pits = (
+            [((-9.5, 0.0, float(i * 5)), 0.0, "AC_PIT_%d" % i) for i in range(10)]
+            + [((-7.0, 0.0, float(i * 5)), 0.0, "AC_PIT_%d" % (10 + i)) for i in range(10)]
+        )
+        pl = make_aiw.pitlane_from_ac(staggered_pits, main_wps, _PitGround())
+        self.assertIsNotNone(pl)
+        lane_xs = [pt[0] for pt in pl["lane"]]
+        self.assertLess(max(lane_xs) - min(lane_xs), 0.05)
+        self.assertLessEqual(max(lane_xs), -4.4)
+
+        # 7. Duplicate [SURFACE_8] headers (PATCH + PITLANE) both survive load_surfaces.
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, "data"))
+            with open(os.path.join(root, "data", "surfaces.ini"), "w", encoding="utf-8") as f:
+                f.write(
+                    "[SURFACE_8]\nKEY=PATCH\nFRICTION=0.99\nIS_VALID_TRACK=1\nIS_PITLANE=0\n"
+                    "[SURFACE_8]\nKEY=PITLANE\nFRICTION=0.99\nIS_VALID_TRACK=1\nIS_PITLANE=1\n"
+                )
+            loaded = convert_track.load_surfaces(root, root)
+            self.assertIn("PATCH", loaded)
+            self.assertIn("PITLANE", loaded)
+
 
 if __name__ == "__main__":
     unittest.main()

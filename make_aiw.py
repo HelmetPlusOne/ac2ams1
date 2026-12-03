@@ -1,4 +1,4 @@
-"""Generate an rFactor 2 .AIW from an Assetto Corsa track.
+"""Generate an Automobilista 1 (AMS1) .AIW from an Assetto Corsa track.
 
 Grid and pit spots come from the AC_START and AC_PIT dummies in the kn5. The
 driving path is derived from the tarmac itself: AC only ships a racing line for
@@ -25,12 +25,21 @@ from kn5 import KN5
 
 BINS = 144
 INSET = 0.55          # fraction of the road radius the path sits at
-SPACING = 6.0         # metres between waypoints
+SPACING = 4.5         # metres between waypoints (matches stock AMS1 ~4.5-5.0 m)
 SECTORS = 3
 LANE_SPACING = 4.5
 AI_BOUNDARY_MARGIN = -2.0
-START_LANE_HOLD_DISTANCE = 30.0
-START_LANE_BLEND_DISTANCE = 60.0
+EDGE_MARGIN_OPEN = 1.45    # min clearance (m) from tarmac edge with flat runoff
+EDGE_MARGIN_HAZARD = 1.75  # min clearance (m) from wall / cliff / steep hill bank
+OPEN_STAGE_GAP = 25.0      # start-to-end XZ gap (m) classifying an open stage
+NON_PAVED_SURFACE_TOKENS = (
+    "CURB", "KERB", "GRASS", "DIRT", "GRAV", "SAND",
+    "MUD", "SNOW", "VERGE", "RUNOFF", "OFF",
+    "DUST", "DRAIN", "DRIVEWAY", "GASROAD", "PARK", "MANSION", "PIT",
+)
+SIDE_ROAD_MEDIAN_HALF = 14  # ~130 m rolling median window (kills 9-28 m side-road spikes)
+START_LANE_HOLD_DISTANCE = 50.0
+START_LANE_BLEND_DISTANCE = 70.0
 START_GRID_MARGIN_DISTANCE = 15.0
 GARAGE_BACK = 6.0   # metres behind the pit box (unused for AC_PIT spawns)
 # Spawn Practice/Qualifying at AC's verified AC_PIT spots when available
@@ -233,7 +242,7 @@ def fallback_grid_starts(starts, pits=(), hotlaps=(), wps=(), max_wp_spots=8):
 
     Point-to-point AC tracks (e.g. touge/drift stages) frequently omit
     AC_START_* markers and only define AC_PIT_* or AC_HOTLAP_START_* dummies.
-    AMS1 crashes or fails to spawn when an AIW's [GRID]/[TELEPORT] sections are empty.
+    AMS1 crashes when loading an AIW whose [GRID]/[TELEPORT] sections are empty.
     """
     if starts:
         return list(starts), None
@@ -306,16 +315,56 @@ def collect(k, valid_keys=None, road=None, solid=None, hotlaps=None):
 
 
 class SurfaceProbe:
-    """Exact surface heights straight below a point, every layer of them.
+    """Vectorized exact surface heights straight below (x, z), every stacked layer.
 
-    RoadGrid keeps one averaged height per cell, which is right on a single
-    layer of ground but not where surfaces stack: on ek_nagao the road at the
-    start sits 20 m above a lower stretch of the mountain, the average landed
-    halfway between, and the grid spawned the cars underground.
+    Uses NumPy vectorized grid binning (handling 5M+ triangle open-world tracks
+    like Pacific Coast Highway in ~2-3s) and optional corridor pre-filtering.
     """
 
-    def __init__(self, tris):
+    def __init__(self, tris, cell=8.0, corridor_pts=None, corridor_pad=40.0):
         a = np.frombuffer(tris.data, dtype=np.float64).reshape((-1, 9))
+        self.inv = 1.0 / float(cell)
+        if not len(a):
+            self.x1 = self.z1 = self.x2 = self.z2 = self.x3 = self.z3 = np.empty(0)
+            self.y = np.empty((0, 3))
+            self.den = self.minx = self.maxx = self.minz = self.maxz = np.empty(0)
+            self.bins = {}
+            self.large = np.empty(0, dtype=np.int32)
+            return
+
+        if corridor_pts is not None and len(corridor_pts):
+            pad_cell = float(corridor_pad)
+            inv_p = 1.0 / pad_cell
+            pts_arr = np.asarray([(p[0], p[2]) for p in corridor_pts], dtype=np.float64)
+            px = np.floor(pts_arr[:, 0] * inv_p).astype(np.int64)
+            pz = np.floor(pts_arr[:, 1] * inv_p).astype(np.int64)
+            active = set()
+            for dx in (-1, 0, 1):
+                for dz in (-1, 0, 1):
+                    keys = ((px + dx) << 32) ^ ((pz + dz) & 0xFFFFFFFF)
+                    active.update(keys.tolist())
+            tx = (a[:, 0] + a[:, 2] + a[:, 4]) * (1.0 / 3.0)
+            tz = (a[:, 1] + a[:, 3] + a[:, 5]) * (1.0 / 3.0)
+            cx = np.floor(tx * inv_p).astype(np.int64)
+            cz = np.floor(tz * inv_p).astype(np.int64)
+            ckeys = (cx << 32) ^ (cz & 0xFFFFFFFF)
+            active_arr = np.array(sorted(active), dtype=np.int64)
+            pos = np.searchsorted(active_arr, ckeys)
+            pos_clip = np.minimum(pos, len(active_arr) - 1)
+            in_corr = (pos < len(active_arr)) & (active_arr[pos_clip] == ckeys)
+            minx_all = np.minimum(np.minimum(a[:, 0], a[:, 2]), a[:, 4])
+            maxx_all = np.maximum(np.maximum(a[:, 0], a[:, 2]), a[:, 4])
+            minz_all = np.minimum(np.minimum(a[:, 1], a[:, 3]), a[:, 5])
+            maxz_all = np.maximum(np.maximum(a[:, 1], a[:, 3]), a[:, 5])
+            big_ov = (
+                (((maxx_all - minx_all) > pad_cell) | ((maxz_all - minz_all) > pad_cell))
+                & (maxx_all >= pts_arr[:, 0].min() - pad_cell)
+                & (minx_all <= pts_arr[:, 0].max() + pad_cell)
+                & (maxz_all >= pts_arr[:, 1].min() - pad_cell)
+                & (minz_all <= pts_arr[:, 1].max() + pad_cell)
+            )
+            a = np.ascontiguousarray(a[in_corr | big_ov])
+
         self.x1, self.z1, self.x2, self.z2, self.x3, self.z3 = (
             a[:, i] for i in range(6))
         self.y = a[:, 6:9]
@@ -326,9 +375,70 @@ class SurfaceProbe:
         self.minz = np.minimum(np.minimum(self.z1, self.z2), self.z3)
         self.maxz = np.maximum(np.maximum(self.z1, self.z2), self.z3)
 
+        valid = np.nonzero(np.abs(self.den) > 1e-9)[0].astype(np.int32)
+        if not len(valid):
+            self.bins = {}
+            self.large = np.empty(0, dtype=np.int32)
+            return
+
+        gx0 = np.floor(self.minx[valid] * self.inv).astype(np.int64)
+        gx1 = np.floor(self.maxx[valid] * self.inv).astype(np.int64)
+        gz0 = np.floor(self.minz[valid] * self.inv).astype(np.int64)
+        gz1 = np.floor(self.maxz[valid] * self.inv).astype(np.int64)
+        span_x = gx1 - gx0
+        span_z = gz1 - gz0
+
+        is_single = (span_x == 0) & (span_z == 0)
+        is_large = (span_x > 25) | (span_z > 25)
+        is_multi = (~is_single) & (~is_large)
+        self.large = valid[is_large]
+
+        keys_parts = []
+        tris_parts = []
+        if np.any(is_single):
+            keys_parts.append((gx0[is_single] << 32) ^ (gz0[is_single] & 0xFFFFFFFF))
+            tris_parts.append(valid[is_single])
+        if np.any(is_multi):
+            mv = valid[is_multi]
+            mx0, mx1 = gx0[is_multi], gx1[is_multi]
+            mz0, mz1 = gz0[is_multi], gz1[is_multi]
+            nx = mx1 - mx0 + 1
+            nz = mz1 - mz0 + 1
+            counts = nx * nz
+            rep_t = np.repeat(mv, counts)
+            tot = int(counts.sum())
+            starts = np.cumsum(counts) - counts
+            local = np.arange(tot, dtype=np.int64) - np.repeat(starts, counts)
+            r_nx = np.repeat(nx, counts)
+            cgx = np.repeat(mx0, counts) + (local % r_nx)
+            cgz = np.repeat(mz0, counts) + (local // r_nx)
+            keys_parts.append((cgx << 32) ^ (cgz & 0xFFFFFFFF))
+            tris_parts.append(rep_t)
+
+        if not keys_parts:
+            self.bins = {}
+            return
+        all_keys = np.concatenate(keys_parts) if len(keys_parts) > 1 else keys_parts[0]
+        all_tris = np.concatenate(tris_parts) if len(tris_parts) > 1 else tris_parts[0]
+        order = np.argsort(all_keys, kind="mergesort")
+        s_keys = all_keys[order]
+        s_tris = all_tris[order]
+        uniq, uidx = np.unique(s_keys, return_index=True)
+        self.bins = dict(zip(uniq.tolist(), np.split(s_tris, uidx[1:])))
+
     def heights(self, x, z):
-        k = np.nonzero((self.minx <= x) & (x <= self.maxx) & (self.minz <= z)
-                       & (z <= self.maxz) & (np.abs(self.den) > 1e-9))[0]
+        gx = math.floor(x * self.inv)
+        gz = math.floor(z * self.inv)
+        cell_k = self.bins.get((gx << 32) ^ (gz & 0xFFFFFFFF))
+        if cell_k is not None and len(cell_k):
+            k = np.concatenate((cell_k, self.large)) if len(self.large) else cell_k
+        elif len(self.large):
+            k = self.large
+        else:
+            return []
+        m = ((self.minx[k] <= x) & (x <= self.maxx[k])
+             & (self.minz[k] <= z) & (z <= self.maxz[k]))
+        k = k[m]
         if not len(k):
             return []
         d = self.den[k]
@@ -337,15 +447,743 @@ class SurfaceProbe:
         b = ((self.z3[k] - self.z1[k]) * (x - self.x3[k])
              + (self.x1[k] - self.x3[k]) * (z - self.z3[k])) / d
         inside = (a >= -1e-6) & (b >= -1e-6) & (a + b <= 1 + 1e-6)
-        ys = self.y[k]
-        h = a * ys[:, 0] + b * ys[:, 1] + (1 - a - b) * ys[:, 2]
-        return sorted(float(v) for v in h[inside])
+        if not np.any(inside):
+            return []
+        ys = self.y[k[inside]]
+        ai = a[inside]
+        bi = b[inside]
+        h = ai * ys[:, 0] + bi * ys[:, 1] + (1 - ai - bi) * ys[:, 2]
+        return sorted(float(v) for v in h)
 
     def below(self, x, y, z, reach=3.0):
         """The highest surface under (x, y, z), or None. AC's markers float a
         metre or so up; `reach` allows for one sitting slightly in the road."""
         hs = [h for h in self.heights(x, z) if h <= y + reach]
         return hs[-1] if hs else None
+
+    def nearest(self, x, y, z, max_dy=2.0):
+        """Surface height closest to ``y`` within ``max_dy``, or None."""
+        hs = self.heights(x, z)
+        if not hs:
+            return None
+        best = min(hs, key=lambda h: abs(h - y))
+        return best if abs(best - y) <= max_dy else None
+
+
+class WallProbe:
+    """Vectorized 3D horizontal raycast against steep/vertical solid triangles.
+
+    Uses exact 3D Möller-Trumbore ray-triangle intersection at multiple barrier
+    heights above the road so steep cliff/terrain triangles passing underneath
+    bridges or overhanging above the road never trigger false wall hits.
+    """
+
+    def __init__(self, tris, cell=8.0, max_ny=0.55, corridor_pts=None, corridor_pad=40.0):
+        a = np.frombuffer(tris.data, dtype=np.float64).reshape((-1, 9))
+        self.inv = 1.0 / float(cell)
+        empty = np.empty(0, dtype=np.float64)
+        self.v1x = self.v1y = self.v1z = empty
+        self.e1x = self.e1y = self.e1z = empty
+        self.e2x = self.e2y = self.e2z = empty
+        self.ylo = self.yhi = empty
+        self.bins = {}
+        if not len(a):
+            return
+
+        if corridor_pts is not None and len(corridor_pts):
+            pad_cell = float(corridor_pad)
+            inv_p = 1.0 / pad_cell
+            pts_arr = np.asarray([(p[0], p[2]) for p in corridor_pts], dtype=np.float64)
+            px = np.floor(pts_arr[:, 0] * inv_p).astype(np.int64)
+            pz = np.floor(pts_arr[:, 1] * inv_p).astype(np.int64)
+            active = set()
+            for dx in (-1, 0, 1):
+                for dz in (-1, 0, 1):
+                    keys = ((px + dx) << 32) ^ ((pz + dz) & 0xFFFFFFFF)
+                    active.update(keys.tolist())
+            tx = (a[:, 0] + a[:, 2] + a[:, 4]) * (1.0 / 3.0)
+            tz = (a[:, 1] + a[:, 3] + a[:, 5]) * (1.0 / 3.0)
+            ckeys = (np.floor(tx * inv_p).astype(np.int64) << 32) ^ (
+                np.floor(tz * inv_p).astype(np.int64) & 0xFFFFFFFF)
+            active_arr = np.array(sorted(active), dtype=np.int64)
+            pos = np.searchsorted(active_arr, ckeys)
+            pos_clip = np.minimum(pos, len(active_arr) - 1)
+            in_corr = (pos < len(active_arr)) & (active_arr[pos_clip] == ckeys)
+            a = np.ascontiguousarray(a[in_corr])
+            if not len(a):
+                return
+
+        p1x, p1z, p2x, p2z, p3x, p3z = (a[:, i] for i in range(6))
+        p1y, p2y, p3y = a[:, 6], a[:, 7], a[:, 8]
+        ux, uy, uz = p2x - p1x, p2y - p1y, p2z - p1z
+        vx, vy, vz = p3x - p1x, p3y - p1y, p3z - p1z
+        nx = uy * vz - uz * vy
+        ny = uz * vx - ux * vz
+        nz = ux * vy - uy * vx
+        nlen = np.sqrt(nx * nx + ny * ny + nz * nz)
+        keep = (nlen > 1e-4) & (np.abs(ny) < max_ny * nlen)
+        if not np.any(keep):
+            return
+
+        x1, y1, z1 = p1x[keep], p1y[keep], p1z[keep]
+        x2, y2, z2 = p2x[keep], p2y[keep], p2z[keep]
+        x3, y3, z3 = p3x[keep], p3y[keep], p3z[keep]
+        self.v1x, self.v1y, self.v1z = x1, y1, z1
+        self.e1x, self.e1y, self.e1z = x2 - x1, y2 - y1, z2 - z1
+        self.e2x, self.e2y, self.e2z = x3 - x1, y3 - y1, z3 - z1
+        self.ylo = np.minimum(np.minimum(y1, y2), y3)
+        self.yhi = np.maximum(np.maximum(y1, y2), y3)
+
+        n_e = len(x1)
+        idx = np.arange(n_e, dtype=np.int32)
+        minx = np.minimum(np.minimum(x1, x2), x3)
+        maxx = np.maximum(np.maximum(x1, x2), x3)
+        minz = np.minimum(np.minimum(z1, z2), z3)
+        maxz = np.maximum(np.maximum(z1, z2), z3)
+        gx0 = np.floor(minx * self.inv).astype(np.int64)
+        gx1 = np.floor(maxx * self.inv).astype(np.int64)
+        gz0 = np.floor(minz * self.inv).astype(np.int64)
+        gz1 = np.floor(maxz * self.inv).astype(np.int64)
+        span_x = gx1 - gx0
+        span_z = gz1 - gz0
+        good = (span_x <= 25) & (span_z <= 25)
+        idx = idx[good]
+        gx0, gx1, gz0, gz1 = gx0[good], gx1[good], gz0[good], gz1[good]
+        nx_c = gx1 - gx0 + 1
+        nz_c = gz1 - gz0 + 1
+        counts = nx_c * nz_c
+        tot = int(counts.sum())
+        if not tot:
+            return
+        rep_e = np.repeat(idx, counts)
+        starts = np.cumsum(counts) - counts
+        local = np.arange(tot, dtype=np.int64) - np.repeat(starts, counts)
+        r_nx = np.repeat(nx_c, counts)
+        cgx = np.repeat(gx0, counts) + (local % r_nx)
+        cgz = np.repeat(gz0, counts) + (local // r_nx)
+        all_keys = (cgx << 32) ^ (cgz & 0xFFFFFFFF)
+        order = np.argsort(all_keys, kind="mergesort")
+        s_keys = all_keys[order]
+        s_e = rep_e[order]
+        uniq, uidx = np.unique(s_keys, return_index=True)
+        self.bins = dict(zip(uniq.tolist(), np.split(s_e, uidx[1:])))
+
+    def raycast(self, ox, oy, oz, dx, dz, max_dist=20.0, y_lo_off=0.15, y_hi_off=1.8):
+        """Return 3D distance to nearest vertical obstacle along (dx, 0, dz), or max_dist."""
+        if not len(self.v1x):
+            return max_dist
+        ex, ez = ox + dx * max_dist, oz + dz * max_dist
+        gx0 = math.floor(min(ox, ex) * self.inv)
+        gx1 = math.floor(max(ox, ex) * self.inv)
+        gz0 = math.floor(min(oz, ez) * self.inv)
+        gz1 = math.floor(max(oz, ez) * self.inv)
+        cand = []
+        for gz in range(gz0, gz1 + 1):
+            for gx in range(gx0, gx1 + 1):
+                arr = self.bins.get((gx << 32) ^ (gz & 0xFFFFFFFF))
+                if arr is not None:
+                    cand.append(arr)
+        if not cand:
+            return max_dist
+        k = np.unique(np.concatenate(cand)) if len(cand) > 1 else cand[0]
+        k = k[(self.yhi[k] >= oy + y_lo_off) & (self.ylo[k] <= oy + y_hi_off)]
+        if not len(k):
+            return max_dist
+
+        e1x, e1y, e1z = self.e1x[k], self.e1y[k], self.e1z[k]
+        e2x, e2y, e2z = self.e2x[k], self.e2y[k], self.e2z[k]
+        hx = -dz * e2y
+        hy = dz * e2x - dx * e2z
+        hz = dx * e2y
+        det = e1x * hx + e1y * hy + e1z * hz
+        ok = np.abs(det) > 1e-8
+        if not np.any(ok):
+            return max_dist
+        k = k[ok]
+        e1x, e1y, e1z = e1x[ok], e1y[ok], e1z[ok]
+        e2x, e2y, e2z = e2x[ok], e2y[ok], e2z[ok]
+        hx, hy, hz = hx[ok], hy[ok], hz[ok]
+        inv_det = 1.0 / det[ok]
+        v1x, v1y, v1z = self.v1x[k], self.v1y[k], self.v1z[k]
+        sx = ox - v1x
+        sz = oz - v1z
+
+        best_t = float(max_dist)
+        for h_off in (0.30, 0.75, 1.30):
+            if h_off < y_lo_off or h_off > y_hi_off:
+                continue
+            sy = (oy + h_off) - v1y
+            u = (sx * hx + sy * hy + sz * hz) * inv_det
+            ok_u = (u >= -1e-4) & (u <= 1.0 + 1e-4)
+            if not np.any(ok_u):
+                continue
+            qx = sy * e1z - sz * e1y
+            qy = sz * e1x - sx * e1z
+            qz = sx * e1y - sy * e1x
+            v = (dx * qx + dz * qz) * inv_det
+            t = (e2x * qx + e2y * qy + e2z * qz) * inv_det
+            hit = ok_u & (v >= -1e-4) & (u + v <= 1.0 + 1e-4) & (t > 0.05) & (t < best_t)
+            if np.any(hit):
+                best_t = float(np.min(t[hit]))
+        return best_t
+
+
+class ProbeGround:
+    """Lightweight on-road/height ground adapter backed by SurfaceProbe.
+
+    Avoids allocating a multi-gigabyte 1 m RoadGrid on 24+ km open-world maps
+    when AC's fast_lane.ai is already available.
+    """
+
+    def __init__(self, road_probe, solid_probe):
+        self.road_probe = road_probe
+        self.probe = solid_probe
+
+    def on_road(self, x, z):
+        return bool(self.road_probe.heights(x, z))
+
+    def height(self, x, z, ref=None):
+        if ref is not None:
+            h = self.probe.below(x, ref, z)
+            if h is not None:
+                return h
+        hs = self.road_probe.heights(x, z)
+        return hs[-1] if hs else 0.0
+
+
+def paved_surface_keys(surf, key_stem_fn):
+    """Return high-grip paved road surface keys, excluding curbs/dirt/grass."""
+    paved = {
+        key_stem_fn(key)
+        for key, info in surf.items()
+        if info.get("valid")
+        and info.get("friction", 1.0) >= 0.88
+        and not any(tok in key.upper() for tok in NON_PAVED_SURFACE_TOKENS)
+    } - {""}
+    if paved:
+        return paved
+    return {key_stem_fn(key) for key, info in surf.items() if info.get("valid")} - {""}
+
+
+def ams1_right_xz(fx, fz):
+    """Unit horizontal vector pointing to DRIVER'S RIGHT in AMS1 left-handed space.
+
+    Verified against stock AMS1 AIWs (Ascurra, Bathurst2010):
+    dot(wp_perp, (+fz, 0, -fx)) == +1.000.
+    """
+    fl = math.hypot(fx, fz)
+    if fl < 1e-9:
+        return (1.0, 0.0)
+    return (fz / fl, -fx / fl)
+
+
+def probe_road_edge(road_probe, x, y, z, dx, dz, step=0.15, max_dist=18.0):
+    """Walk outward along (dx, dz) staying on paved road, tracking local elevation."""
+    cur_y = y
+    last_ok = 0.0
+    for s in range(1, int(max_dist / step) + 1):
+        d = s * step
+        h = road_probe.nearest(x + dx * d, cur_y, z + dz * d, max_dy=0.75)
+        if h is not None:
+            cur_y = h
+            last_ok = d
+        else:
+            break
+    return last_ok
+
+
+def probe_collision_edge(road_probe, solid_probe, wall_probe,
+                         x, y, z, dx, dz, road_edge, step=0.25, max_dist=22.0):
+    """Walk outward along (dx, dz) to nearest wall, steep bank, or cliff drop-off."""
+    wall_d = wall_probe.raycast(x, y, z, dx, dz, max_dist=max_dist) if wall_probe is not None else max_dist
+    limit = min(max_dist, wall_d)
+    edge_d = max(0.0, road_edge - 0.1)
+    edge_y = road_probe.nearest(x + dx * edge_d, y, z + dz * edge_d, max_dy=1.5)
+    if edge_y is None:
+        edge_y = y
+    cur_y = edge_y
+    last_safe = min(road_edge, wall_d)
+    d = road_edge + step
+    while d <= limit:
+        h = solid_probe.below(x + dx * d, cur_y + 1.5, z + dz * d, reach=1.5)
+        if h is None:
+            break
+        dy_step = h - cur_y
+        dy_from_edge = h - edge_y
+        if abs(dy_step / step) > 0.30 or dy_from_edge > 0.35 or dy_from_edge < -0.45:
+            break
+        cur_y = h
+        last_safe = d
+        d += step
+    return last_safe
+
+
+def resample_polyline(pts, spacing=SPACING, closed=True):
+    """Evenly resample an open or closed 3D polyline by horizontal arc length."""
+    n = len(pts)
+    if n < 2:
+        return list(pts), 0.0
+    nseg = n if closed else n - 1
+    seg = [math.hypot(pts[(i + 1) % n][0] - pts[i][0],
+                      pts[(i + 1) % n][2] - pts[i][2]) for i in range(nseg)]
+    total = sum(seg)
+    if total < 1e-6:
+        return list(pts), 0.0
+    if closed:
+        count = max(16, int(round(total / spacing)))
+        step = total / count
+        targets = [j * step for j in range(count)]
+    else:
+        count = max(4, int(round(total / spacing)))
+        step = total / count
+        targets = [j * step for j in range(count)] + [total]
+    out = []
+    idx, acc = 0, 0.0
+    for target in targets:
+        while idx < nseg - 1 and acc + seg[idx] < target:
+            acc += seg[idx]
+            idx += 1
+        t = (target - acc) / seg[idx] if seg[idx] > 1e-6 else 0.0
+        t = max(0.0, min(1.0, t))
+        a, b = pts[idx], pts[(idx + 1) % n]
+        out.append((a[0] + (b[0] - a[0]) * t,
+                    a[1] + (b[1] - a[1]) * t,
+                    a[2] + (b[2] - a[2]) * t))
+    return out, total
+
+
+def _rolling_median(arr, half_w=SIDE_ROAD_MEDIAN_HALF, closed=True):
+    n = len(arr)
+    out = []
+    for i in range(n):
+        if closed:
+            vals = sorted(arr[(i + k) % n] for k in range(-half_w, half_w + 1))
+        else:
+            lo, hi = max(0, i - half_w), min(n, i + half_w + 1)
+            vals = sorted(arr[lo:hi])
+        out.append(vals[len(vals) // 2])
+    return out
+
+
+def _taubin_smooth_xz(pts, road_probe, closed=True, passes=5, lam=0.45, mu=-0.47):
+    """Zero-shrinkage Taubin smoothing in XZ keeping points on paved road."""
+    n = len(pts)
+    if n < 3:
+        return list(pts)
+    cur = list(pts)
+    i_start = 0 if closed else 1
+    i_end = n if closed else n - 1
+    for _ in range(passes):
+        for w in (lam, mu):
+            nxt = list(cur)
+            for i in range(i_start, i_end):
+                ax, _, az = cur[(i - 1) % n]
+                bx, by, bz = cur[i]
+                cx, _, cz = cur[(i + 1) % n]
+                sx = bx + w * (0.5 * (ax + cx) - bx)
+                sz = bz + w * (0.5 * (az + cz) - bz)
+                sy = road_probe.nearest(sx, by, sz, max_dy=1.2)
+                if sy is not None:
+                    nxt[i] = (sx, sy, sz)
+            cur = nxt
+    return cur
+
+
+def suppress_side_road_spikes(arr, max_above_median=1.0, half_w=SIDE_ROAD_MEDIAN_HALF,
+                              closed=True, max_rate=0.45):
+    """Cap transient corridor spikes caused by side-road/driveway intersections."""
+    n = len(arr)
+    if n < 3:
+        return list(arr)
+    med = _rolling_median(arr, half_w=half_w, closed=closed)
+    out = [min(v, m + max_above_median) for v, m in zip(arr, med)]
+    i_start = 0 if closed else 1
+    i_end = n if closed else n - 1
+    for _ in range(2):
+        nxt = list(out)
+        for i in range(i_start, i_end):
+            avg = 0.25 * out[(i - 1) % n] + 0.5 * out[i] + 0.25 * out[(i + 1) % n]
+            nxt[i] = min(out[i], avg) if out[i] < avg else 0.5 * out[i] + 0.5 * avg
+        out = nxt
+    passes = 2 if closed else 1
+    for _ in range(passes):
+        for i in range(1, n):
+            out[i] = min(out[i], out[i - 1] + max_rate)
+        if closed:
+            out[0] = min(out[0], out[n - 1] + max_rate)
+        for i in range(n - 2, -1, -1):
+            out[i] = min(out[i], out[i + 1] + max_rate)
+        if closed:
+            out[n - 1] = min(out[n - 1], out[0] + max_rate)
+    return out
+
+
+def solve_min_curvature_path(center, perps, lo_env, hi_env, closed=True,
+                             w_center=1e-4, w_smooth=1e-2, iters=220):
+    """Compute C2-smooth minimum-curvature lateral offsets ``wp_path`` in ``[lo_env, hi_env]``.
+
+    Using signed centerline curvature ``kc`` (>0 for right turn along ``+wp_perp``),
+    the driving-line curvature is ``k_i(a) = kc[i] + kc[i]^2 * a[i] + a''[i]``.
+    Minimizing ``sum k_i(a)^2 + w_smooth * sum (a')^2 + w_center * sum a^2`` via
+    projected Gauss-Seidel widens every corner (``R_drive >= R_center``), stays
+    dead-center on ultra-narrow roads (where ``lo == hi``), and smoothly sets up
+    outside -> apex -> outside on wide corners without clipping edges.
+    """
+    n = len(center)
+    if n < 3:
+        return [0.5 * (lo + hi) for lo, hi in zip(lo_env, hi_env)]
+
+    ds = np.zeros(n, dtype=np.float64)
+    kc = np.zeros(n, dtype=np.float64)
+    for i in range(n):
+        im = (i - 1) % n if closed else max(0, i - 1)
+        ip = (i + 1) % n if closed else min(n - 1, i + 1)
+        d1 = math.hypot(center[i][0] - center[im][0], center[i][2] - center[im][2])
+        d2 = math.hypot(center[ip][0] - center[i][0], center[ip][2] - center[i][2])
+        ds[i] = max(1.0, 0.5 * (d1 + d2)) if (closed or (0 < i < n - 1)) else max(1.0, d1 + d2)
+        if closed or (0 < i < n - 1):
+            v1x, v1z = center[i][0] - center[im][0], center[i][2] - center[im][2]
+            v2x, v2z = center[ip][0] - center[i][0], center[ip][2] - center[i][2]
+            l1 = math.hypot(v1x, v1z) or 1.0
+            l2 = math.hypot(v2x, v2z) or 1.0
+            dtx, dtz = v2x / l2 - v1x / l1, v2z / l2 - v1z / l1
+            rx, _, rz = perps[i]
+            rl = math.hypot(rx, rz) or 1.0
+            kc[i] = (dtx * (rx / rl) + dtz * (rz / rl)) / ds[i]
+
+    lo = np.array(lo_env, dtype=np.float64)
+    hi = np.array(hi_env, dtype=np.float64)
+    a = 0.5 * (lo + hi)
+    inv_ds2 = 1.0 / (ds * ds)
+    c_self = kc * kc - 2.0 * inv_ds2
+    c_nbr = inv_ds2
+
+    omega = 1.15
+    for _ in range(iters):
+        for i in range(n):
+            if hi[i] - lo[i] < 1e-4:
+                a[i] = lo[i]
+                continue
+            grad = w_center * a[i]
+            diag = w_center
+            km = (i - 1) % n
+            if closed or (1 <= km <= n - 2):
+                rk = kc[km] + c_self[km] * a[km] + c_nbr[km] * (a[(km - 1) % n] + a[i])
+                ck = c_nbr[km]
+                grad += ck * rk
+                diag += ck * ck
+            if closed or (1 <= i <= n - 2):
+                rk = kc[i] + c_self[i] * a[i] + c_nbr[i] * (a[(i - 1) % n] + a[(i + 1) % n])
+                ck = c_self[i]
+                grad += ck * rk
+                diag += ck * ck
+            kp = (i + 1) % n
+            if closed or (1 <= kp <= n - 2):
+                rk = kc[kp] + c_self[kp] * a[kp] + c_nbr[kp] * (a[i] + a[(kp + 1) % n])
+                ck = c_nbr[kp]
+                grad += ck * rk
+                diag += ck * ck
+            if closed or i > 0:
+                ws = w_smooth * inv_ds2[i]
+                grad += ws * (a[i] - a[(i - 1) % n])
+                diag += ws
+            if closed or i < n - 1:
+                ws = w_smooth * inv_ds2[i]
+                grad += ws * (a[i] - a[(i + 1) % n])
+                diag += ws
+            new_a = a[i] - omega * (grad / max(diag, 1e-9))
+            if new_a < lo[i]:
+                new_a = lo[i]
+            elif new_a > hi[i]:
+                new_a = hi[i]
+            a[i] = new_a
+    return a.tolist()
+
+
+def compute_corner_speed_mult(drive_pts, coll_l, coll_r, dry_lat, closed=True):
+    """Per-waypoint ``wp_event[0]`` speed multiplier for narrow zero-runoff corners.
+
+    Wide circuits (hazard clearance >= 2.8 m or radius >= 45 m) stay at 1.000.
+    Tight narrow mountain/street hairpins smoothly ramp down before the corner
+    (matching stock gMotor ``wp_event`` speed profiles) so AI brakes
+    cleanly instead of overshooting into hills or cliffs.
+    """
+    n = len(drive_pts)
+    mults = [1.0] * n
+    if n < 5:
+        return mults
+    for i in range(n):
+        i0 = (i - 2) % n if closed else max(0, i - 2)
+        i2 = (i + 2) % n if closed else min(n - 1, i + 2)
+        p0, p1, p2 = drive_pts[i0], drive_pts[i], drive_pts[i2]
+        v1x, v1z = p1[0] - p0[0], p1[2] - p0[2]
+        v2x, v2z = p2[0] - p1[0], p2[2] - p1[2]
+        l1 = math.hypot(v1x, v1z)
+        l2 = math.hypot(v2x, v2z)
+        l3 = math.hypot(p2[0] - p0[0], p2[2] - p0[2])
+        cross = abs(v1x * v2z - v1z * v2x)
+        R = min(999.0, (l1 * l2 * l3) / (2.0 * cross)) if cross > 1e-4 else 999.0
+        clr = min(coll_l[i] + dry_lat[i], coll_r[i] - dry_lat[i])
+        if clr < 2.8 and R < 45.0:
+            nf = max(0.0, min(1.0, (2.8 - clr) / 1.2))
+            tf = max(0.0, min(1.0, (45.0 - R) / 31.0))
+            mults[i] = 1.0 - 0.14 * nf * tf
+    # Smooth braking lead-in (backward) and exit recovery (forward)
+    passes = 2 if closed else 1
+    for _ in range(passes):
+        for i in range(n - 2, -1, -1):
+            mults[i] = min(mults[i], mults[i + 1] + 0.012)
+        if closed:
+            mults[n - 1] = min(mults[n - 1], mults[0] + 0.012)
+    for _ in range(passes):
+        for i in range(1, n):
+            mults[i] = min(mults[i], mults[i - 1] + 0.020)
+        if closed:
+            mults[0] = min(mults[0], mults[n - 1] + 0.020)
+    return mults
+
+
+def build_track_waypoints(guide_pts, road_probe, solid_probe, wall_probe,
+                          spacing=SPACING, all_road_probe=None):
+    """Build smooth road-centered AMS1 waypoints, corridors, and optimal racing line.
+
+    Returns ``(wps, wp_meta, total_length, is_open, groove_w)`` where ``wps`` is
+    a list of ``(x, y, z, half_width)`` tuples compatible with pit/sector helpers,
+    and ``wp_meta`` is a parallel list of dicts carrying exact AMS1 waypoint
+    fields: ``perp`` (driver's RIGHT with camber), ``road_l``, ``road_r``,
+    ``far_l``, ``far_r``, ``coll_l``, ``coll_r``, ``dry_lat``, ``wet_lat``,
+    ``groove_lat``, ``ev_mult``, ``lo_env``, ``hi_env``.
+    """
+    pts = [(p[0], p[1], p[2]) for p in guide_pts]
+    gap_se = math.hypot(pts[-1][0] - pts[0][0], pts[-1][2] - pts[0][2])
+    is_open = gap_se > OPEN_STAGE_GAP
+    closed = not is_open
+    fallback_probe = (
+        all_road_probe if (all_road_probe is not None and all_road_probe is not road_probe)
+        else None
+    )
+
+    def _measure_road_edges(px, py, pz, rx, rz):
+        dR = probe_road_edge(road_probe, px, py, pz, rx, rz)
+        dL = probe_road_edge(road_probe, px, py, pz, -rx, -rz)
+        if fallback_probe is not None:
+            if dR < 2.2:
+                aR = probe_road_edge(fallback_probe, px, py, pz, rx, rz)
+                if aR > dR + 0.5:
+                    dR = aR
+            if dL < 2.2:
+                aL = probe_road_edge(fallback_probe, px, py, pz, -rx, -rz)
+                if aL > dL + 0.5:
+                    dL = aL
+        return dL, dR
+
+    # On open point-to-point stages, extend smoothly along the road past the
+    # finish line (up to ~30 m) so AI stays full speed across the finish instead
+    # of braking early for the return loop.
+    if is_open and len(pts) >= 4:
+        cur = pts[-1]
+        prev = pts[-4]
+        fx, fz = cur[0] - prev[0], cur[2] - prev[2]
+        fl = math.hypot(fx, fz) or 1.0
+        fx, fz = fx / fl, fz / fl
+        for _ in range(10):
+            nx, nz = cur[0] + fx * 3.0, cur[2] + fz * 3.0
+            ny = road_probe.nearest(nx, cur[1], nz, max_dy=1.5)
+            if ny is None:
+                break
+            rx, rz = ams1_right_xz(fx, fz)
+            dR = probe_road_edge(road_probe, nx, ny, nz, rx, rz)
+            dL = probe_road_edge(road_probe, nx, ny, nz, -rx, -rz)
+            if dL + dR < 2.4:
+                break
+            shift = 0.5 * (dR - dL)
+            nx += rx * shift
+            nz += rz * shift
+            ny = road_probe.nearest(nx, ny, nz, max_dy=1.0) or ny
+            nfx, nfz = nx - cur[0], nz - cur[2]
+            nfl = math.hypot(nfx, nfz) or 1.0
+            fx, fz = nfx / nfl, nfz / nfl
+            cur = (nx, ny, nz)
+            pts.append(cur)
+
+    center, _ = resample_polyline(pts, spacing=spacing, closed=closed)
+
+    # 2 passes of turnout-resistant centerline projection + zero-shrinkage Taubin smoothing
+    for pass_i in range(2):
+        n = len(center)
+        raw_dL, raw_dR, raw_y = [], [], []
+        for i in range(n):
+            p = center[i]
+            p0 = center[(i - 1) % n] if closed else center[max(0, i - 1)]
+            p2 = center[(i + 1) % n] if closed else center[min(n - 1, i + 1)]
+            rx, rz = ams1_right_xz(p2[0] - p0[0], p2[2] - p0[2])
+            y0 = road_probe.nearest(p[0], p[1], p[2], max_dy=2.5)
+            if y0 is None and fallback_probe is not None:
+                y0 = fallback_probe.nearest(p[0], p[1], p[2], max_dy=2.5)
+            if y0 is None:
+                y0 = p[1]
+            raw_y.append(y0)
+            dL_i, dR_i = _measure_road_edges(p[0], y0, p[2], rx, rz)
+            raw_dR.append(dR_i)
+            raw_dL.append(dL_i)
+        med_dL = _rolling_median(raw_dL, SIDE_ROAD_MEDIAN_HALF, closed=closed)
+        med_dR = _rolling_median(raw_dR, SIDE_ROAD_MEDIAN_HALF, closed=closed)
+        centered = []
+        for i in range(n):
+            p = center[i]
+            p0 = center[(i - 1) % n] if closed else center[max(0, i - 1)]
+            p2 = center[(i + 1) % n] if closed else center[min(n - 1, i + 1)]
+            rx, rz = ams1_right_xz(p2[0] - p0[0], p2[2] - p0[2])
+            if raw_dL[i] + raw_dR[i] > 0.4:
+                eff_L = min(raw_dL[i], med_dL[i] + 0.6)
+                eff_R = min(raw_dR[i], med_dR[i] + 0.6)
+                shift = 0.5 * (eff_R - eff_L)
+                cx, cz = p[0] + rx * shift, p[2] + rz * shift
+                cy = road_probe.nearest(cx, raw_y[i], cz, max_dy=1.5)
+                if cy is not None:
+                    centered.append((cx, cy, cz))
+                    continue
+            centered.append((p[0], raw_y[i], p[2]))
+        center = _taubin_smooth_xz(centered, road_probe, closed=closed,
+                                   passes=(6 if pass_i == 0 else 3))
+
+    center, stage_len = resample_polyline(center, spacing=spacing, closed=closed)
+    m = len(center)
+    center = [(x, road_probe.nearest(x, y, z, max_dy=1.5) or y, z) for x, y, z in center]
+
+    # Measure exact AMS1 RIGHT wp_perp (with camber), wp_normal, road edges, and collision boundaries
+    perps, normals, road_l, road_r, coll_l, coll_r = [], [], [], [], [], []
+    for i in range(m):
+        p = center[i]
+        p0 = center[(i - 1) % m] if closed else center[max(0, i - 1)]
+        p2 = center[(i + 1) % m] if closed else center[min(m - 1, i + 1)]
+        fx, fy, fz = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+        fl3 = math.sqrt(fx * fx + fy * fy + fz * fz) or 1.0
+        fxn, fyn, fzn = fx / fl3, fy / fl3, fz / fl3
+        rx, rz = ams1_right_xz(fx, fz)
+        dL, dR = _measure_road_edges(p[0], p[1], p[2], rx, rz)
+        cR = probe_collision_edge(road_probe, solid_probe, wall_probe,
+                                  p[0], p[1], p[2], rx, rz, dR)
+        cL = probe_collision_edge(road_probe, solid_probe, wall_probe,
+                                  p[0], p[1], p[2], -rx, -rz, dL)
+        if dL + dR < 0.5:
+            dL = dR = 4.0
+            cL = cR = max(4.0, cL, cR)
+        else:
+            dR = max(0.5, min(dR, cR))
+            dL = max(0.5, min(dL, cL))
+            cR = max(dR, cR)
+            cL = max(dL, cL)
+        cd = min(1.5, 0.7 * min(dL, dR))
+        hR = road_probe.nearest(p[0] + rx * cd, p[1], p[2] + rz * cd, max_dy=1.0)
+        hL = road_probe.nearest(p[0] - rx * cd, p[1], p[2] - rz * cd, max_dy=1.0)
+        ry = (max(-0.20, min(0.20, (hR - hL) / (2.0 * cd)))
+              if (hR is not None and hL is not None and cd > 0.3) else 0.0)
+        pl = math.sqrt(rx * rx + ry * ry + rz * rz) or 1.0
+        prx, pry, prz = rx / pl, ry / pl, rz / pl
+        nx_ = fyn * prz - fzn * pry
+        ny_ = fzn * prx - fxn * prz
+        nz_ = fxn * pry - fyn * prx
+        if ny_ < 0.0:
+            nx_, ny_, nz_ = -nx_, -ny_, -nz_
+        nl = math.sqrt(nx_ * nx_ + ny_ * ny_ + nz_ * nz_) or 1.0
+        perps.append((prx, pry, prz))
+        normals.append((nx_ / nl, ny_ / nl, nz_ / nl))
+        road_l.append(dL)
+        road_r.append(dR)
+        coll_l.append(cL)
+        coll_r.append(cR)
+
+    road_l = suppress_side_road_spikes(road_l, max_above_median=1.0, closed=closed)
+    road_r = suppress_side_road_spikes(road_r, max_above_median=1.0, closed=closed)
+    coll_l = [max(r, c) for r, c in zip(
+        road_l, suppress_side_road_spikes(coll_l, max_above_median=2.0, closed=closed, max_rate=0.75)
+    )]
+    coll_r = [max(r, c) for r, c in zip(
+        road_r, suppress_side_road_spikes(coll_r, max_above_median=2.0, closed=closed, max_rate=0.75)
+    )]
+    far_l = [min(c, r + 4.0) for r, c in zip(road_l, coll_l)]
+    far_r = [min(c, r + 4.0) for r, c in zip(road_r, coll_r)]
+
+    # Safe driving-line envelope and C2-smooth minimum-curvature racing line
+    lo_env, hi_env = [], []
+    for i in range(m):
+        mL = EDGE_MARGIN_HAZARD if (coll_l[i] - road_l[i]) < 0.8 else EDGE_MARGIN_OPEN
+        mR = EDGE_MARGIN_HAZARD if (coll_r[i] - road_r[i]) < 0.8 else EDGE_MARGIN_OPEN
+        lo = -(road_l[i] - mL)
+        hi = +(road_r[i] - mR)
+        if lo > hi:
+            mid = 0.5 * (road_r[i] - road_l[i])
+            lo = hi = mid
+        lo_env.append(lo)
+        hi_env.append(hi)
+
+    dry_lat = solve_min_curvature_path(center, perps, lo_env, hi_env, closed=closed)
+    wet_lat = [max(lo, min(hi, 0.85 * d)) for d, lo, hi in zip(dry_lat, lo_env, hi_env)]
+
+    drive_pts = [(center[i][0] + perps[i][0] * dry_lat[i],
+                  center[i][1],
+                  center[i][2] + perps[i][2] * dry_lat[i]) for i in range(m)]
+    ev_mult = compute_corner_speed_mult(drive_pts, coll_l, coll_r, dry_lat, closed=closed)
+
+    med_width = float(np.median([l + r for l, r in zip(road_l, road_r)]))
+    groove_w = min(6.0, max(2.5, med_width * 0.75))
+
+    wps = []
+    wp_meta = []
+    for i in range(m):
+        x, y, z = center[i]
+        half = 0.5 * (road_l[i] + road_r[i])
+        # Keep groove ribbon on asphalt relative to dry line
+        gh = 0.5 * groove_w
+        g_lo = -road_l[i] + gh - dry_lat[i]
+        g_hi = road_r[i] - gh - dry_lat[i]
+        glat = 0.0 if g_lo <= 0.0 <= g_hi else (0.5 * (g_lo + g_hi) if g_lo > g_hi else max(g_lo, min(g_hi, 0.0)))
+        wps.append((x, y, z, half))
+        wp_meta.append({
+            "perp": perps[i],
+            "normal": normals[i],
+            "road_l": road_l[i],
+            "road_r": road_r[i],
+            "far_l": far_l[i],
+            "far_r": far_r[i],
+            "coll_l": coll_l[i],
+            "coll_r": coll_r[i],
+            "dry_lat": dry_lat[i],
+            "wet_lat": wet_lat[i],
+            "groove_lat": glat,
+            "ev_mult": ev_mult[i],
+            "lo_env": lo_env[i],
+            "hi_env": hi_env[i],
+        })
+
+    # For open stages, append a clean return connector back to wp[0] so AMS1
+    # always sees a valid closed WP_PTRS ring.
+    total_len = stage_len
+    if is_open:
+        p_end = center[-1]
+        p_start = center[0]
+        ret_dist = math.hypot(p_start[0] - p_end[0], p_start[2] - p_end[2])
+        ret_steps = max(4, int(round(ret_dist / 15.0)))
+        rx_ret, rz_ret = ams1_right_xz(p_start[0] - p_end[0], p_start[2] - p_end[2])
+        for k_i in range(1, ret_steps):
+            t = k_i / float(ret_steps)
+            x = p_end[0] + (p_start[0] - p_end[0]) * t
+            y = p_end[1] + (p_start[1] - p_end[1]) * t
+            z = p_end[2] + (p_start[2] - p_end[2]) * t
+            wps.append((x, y, z, 4.0))
+            wp_meta.append({
+                "perp": (rx_ret, 0.0, rz_ret),
+                "normal": (0.0, 1.0, 0.0),
+                "road_l": 4.0, "road_r": 4.0,
+                "far_l": 4.0, "far_r": 4.0,
+                "coll_l": 4.0, "coll_r": 4.0,
+                "dry_lat": 0.0, "wet_lat": 0.0,
+                "groove_lat": 0.0, "ev_mult": 1.0,
+            })
+        total_len += ret_dist
+
+    return wps, wp_meta, total_len, is_open, groove_w
 
 
 class RoadGrid:
@@ -694,15 +1532,30 @@ def resample(pts):
     return out, total
 
 
-def start_grid_path_offsets(wps, starts):
-    """Keep the alternate lines apart across the grid and its launch zone."""
+def start_grid_path_offsets(wps, starts, wp_meta=None):
+    """Compute non-crossing AMS1 wp_multipathlat (left, right) offsets.
+
+    Uses AMS1 RIGHT perpendicular (+fz, -fx) so left < 0 and right > 0 match
+    the actual grid columns across the start grid + 50 m launch hold + 70 m
+    blend, and stays strictly within road edges around dry_lat.
+    """
     n = len(wps)
     if not n:
         return [], 0
 
     if not starts:
-        return ([(-min(2.0, max(4.0, wp[3]) * 0.4),
-                  min(2.0, max(4.0, wp[3]) * 0.4)) for wp in wps], 0)
+        out = []
+        for i, wp in enumerate(wps):
+            wm = wp_meta[i] if wp_meta is not None else None
+            dl = wm["dry_lat"] if wm is not None else 0.0
+            rl = wm["road_l"] if wm is not None else max(4.0, wp[3])
+            rr = wm["road_r"] if wm is not None else max(4.0, wp[3])
+            lim_l = -(rl - 1.1)
+            lim_r = +(rr - 1.1)
+            l_off = min(dl, max(lim_l, -min(2.0, rl * 0.45)))
+            r_off = max(dl, min(lim_r, +min(2.0, rr * 0.45)))
+            out.append((l_off, r_off))
+        return out, 0
 
     offsets = []
     start_indices = []
@@ -711,19 +1564,22 @@ def start_grid_path_offsets(wps, starts):
                 (wps[j][0] - sx) ** 2 + (wps[j][2] - sz) ** 2)
         start_indices.append(i)
         x, _y, z, _half = wps[i]
-        nx, _, nz, _ = wps[(i + 1) % n]
-        fx, fz = nx - x, nz - z
-        flen = math.hypot(fx, fz) or 1.0
-        px, pz = -fz / flen, fx / flen
+        if wp_meta is not None:
+            px, _py, pz = wp_meta[i]["perp"]
+            pl = math.hypot(px, pz) or 1.0
+            px, pz = px / pl, pz / pl
+        else:
+            nx, _, nz, _ = wps[(i + 1) % n]
+            px, pz = ams1_right_xz(nx - x, nz - z)
         offsets.append((sx - x) * px + (sz - z) * pz)
 
-    negative = [offset for offset in offsets if offset < 0.0]
-    positive = [offset for offset in offsets if offset > 0.0]
+    negative = [offset for offset in offsets if offset < -0.5]
+    positive = [offset for offset in offsets if offset > 0.5]
     nominal = LANE_SPACING * 0.5
-    start_left = (min(sum(negative) / len(negative), -nominal)
-                  if negative else -nominal)
-    start_right = (max(sum(positive) / len(positive), nominal)
-                   if positive else nominal)
+    start_left = (sum(negative) / len(negative) if negative else -nominal)
+    start_right = (sum(positive) / len(positive) if positive else nominal)
+    start_left = max(-3.2, min(-1.5, start_left))
+    start_right = min(3.2, max(1.5, start_right))
 
     anchor = start_indices[0]
     distances = [0.0] * n
@@ -733,7 +1589,7 @@ def start_grid_path_offsets(wps, starts):
         distances[j] = distances[i] + math.hypot(
             wps[j][0] - wps[i][0], wps[j][2] - wps[i][2])
 
-    track_length = distances[-1] + math.hypot(
+    track_length = distances[(anchor - 1) % n] + math.hypot(
         wps[anchor][0] - wps[(anchor - 1) % n][0],
         wps[anchor][2] - wps[(anchor - 1) % n][2])
     grid_distances = []
@@ -745,29 +1601,46 @@ def start_grid_path_offsets(wps, starts):
 
     launch_start = min(grid_distances) - START_GRID_MARGIN_DISTANCE
     launch_end = max(grid_distances) + START_LANE_HOLD_DISTANCE
+    pre_blend_start = launch_start - START_LANE_BLEND_DISTANCE
+    post_blend_end = launch_end + START_LANE_BLEND_DISTANCE
     left, right = [], []
-    transition_end = launch_end + START_LANE_BLEND_DISTANCE
     for i, (_x, _y, _z, half) in enumerate(wps):
         distance = distances[i]
         if distance > track_length * 0.5:
             distance -= track_length
-        if distance <= launch_start:
+        if distance <= pre_blend_start or distance >= post_blend_end:
             blend = 1.0
+        elif distance < launch_start:
+            t = (launch_start - distance) / START_LANE_BLEND_DISTANCE
+            blend = t * t * (3.0 - 2.0 * t)
         elif distance <= launch_end:
             blend = 0.0
-        elif distance >= transition_end:
-            blend = 1.0
         else:
             t = (distance - launch_end) / START_LANE_BLEND_DISTANCE
             blend = t * t * (3.0 - 2.0 * t)
 
-        width = max(4.0, half)
-        clearance = max(0.0, min(width - 0.5, width * 0.9))
-        normal = min(2.0, width * 0.4)
-        left.append(max(-clearance, min(clearance,
-                                        start_left * (1.0 - blend) - normal * blend)))
-        right.append(max(-clearance, min(clearance,
-                                         start_right * (1.0 - blend) + normal * blend)))
+        wm = wp_meta[i] if wp_meta is not None else None
+        if wm is not None:
+            rl, rr = wm["road_l"], wm["road_r"]
+            dl = wm["dry_lat"]
+            lim_l = -(rl - 1.1)
+            lim_r = +(rr - 1.1)
+            if lim_l > lim_r:
+                lim_l = lim_r = dl
+            norm_l = max(lim_l, min(dl, -min(2.2, rl * 0.45)))
+            norm_r = min(lim_r, max(dl, +min(2.2, rr * 0.45)))
+            l_off = start_left * (1.0 - blend) + norm_l * blend
+            r_off = start_right * (1.0 - blend) + norm_r * blend
+            l_off = max(lim_l, min(dl, l_off))
+            r_off = min(lim_r, max(dl, r_off))
+        else:
+            width = max(4.0, half)
+            clearance = max(0.0, min(width - 0.5, width * 0.9))
+            normal = min(2.0, width * 0.4)
+            l_off = max(-clearance, min(clearance, start_left * (1.0 - blend) - normal * blend))
+            r_off = max(-clearance, min(clearance, start_right * (1.0 - blend) + normal * blend))
+        left.append(l_off)
+        right.append(r_off)
 
     print("start grid paths: %.2f m left, %.2f m right at wp %d; "
           "grid %.1f..%.1f m, launch hold %.0f m, blend over %.0f m"
@@ -777,8 +1650,65 @@ def start_grid_path_offsets(wps, starts):
     return list(zip(left, right)), anchor
 
 
+def blend_start_grid_center(wps, starts, wp_meta):
+    """Smoothly center dry_lat/wet_lat across the start grid and launch straight.
+
+    Prevents AC's racing line (which on circuits like Battenbergring dives sharply
+    across the start straight in the first 75 m) from pulling launching AI cars
+    into neighbouring grid columns.
+    """
+    n = len(wps)
+    if not n or not starts or not wp_meta:
+        return 0
+    start_indices = [
+        min(range(n), key=lambda j: (wps[j][0] - sx) ** 2 + (wps[j][2] - sz) ** 2)
+        for (sx, _sy, sz), _yaw, _name in starts
+    ]
+    anchor = start_indices[0]
+    distances = [0.0] * n
+    for step in range(1, n):
+        i = (anchor + step - 1) % n
+        j = (anchor + step) % n
+        distances[j] = distances[i] + math.hypot(
+            wps[j][0] - wps[i][0], wps[j][2] - wps[i][2])
+    track_length = distances[(anchor - 1) % n] + math.hypot(
+        wps[anchor][0] - wps[(anchor - 1) % n][0],
+        wps[anchor][2] - wps[(anchor - 1) % n][2])
+    grid_distances = []
+    for i in start_indices:
+        d = distances[i]
+        if d > track_length * 0.5:
+            d -= track_length
+        grid_distances.append(d)
+    launch_start = min(grid_distances) - START_GRID_MARGIN_DISTANCE
+    launch_end = max(grid_distances) + START_LANE_HOLD_DISTANCE
+    pre_blend_start = launch_start - START_LANE_BLEND_DISTANCE
+    post_blend_end = launch_end + START_LANE_BLEND_DISTANCE
+    for i in range(n):
+        d = distances[i]
+        if d > track_length * 0.5:
+            d -= track_length
+        if d <= pre_blend_start or d >= post_blend_end:
+            continue
+        if d < launch_start:
+            t = (launch_start - d) / START_LANE_BLEND_DISTANCE
+            blend = t * t * (3.0 - 2.0 * t)
+        elif d <= launch_end:
+            blend = 0.0
+        else:
+            t = (d - launch_end) / START_LANE_BLEND_DISTANCE
+            blend = t * t * (3.0 - 2.0 * t)
+        wm = wp_meta[i]
+        lo = wm.get("lo_env", -wm["road_l"])
+        hi = wm.get("hi_env", wm["road_r"])
+        launch_center = max(lo, min(hi, 0.0))
+        wm["dry_lat"] = launch_center * (1.0 - blend) + wm["dry_lat"] * blend
+        wm["wet_lat"] = launch_center * (1.0 - blend) + wm["wet_lat"] * blend
+    return anchor
+
+
 def write_sector_polys(wps, path, pl=None):
-    """Timing trigger planes in AMS1/rF2 world space.
+    """Timing trigger planes in AMS1/gMotor 2.0 world space.
 
     AMS1/gMotor 2.0 requires double-sided vertical collision planes literally
     named ``xfinish``, ``xsector1`` and ``xsector2`` spanning across the track
@@ -835,9 +1765,9 @@ GARAGE_OFFSET = 5.0      # from the boxes to the garages
 
 
 PIT_LANE_AHEAD = 7.0     # metres in front of a pit box, where the lane runs
-# gMotor 2.0 can abort on AIW files with oversized [PITS] tables (e.g. 121
-# stalls across separate free-roam parking lots) or disjoint multi-area pit
-# lanes with huge jumps. Cap to 60 stalls in a single contiguous cluster.
+# AMS1/gMotor 2.0 aborts on AIW files with oversized [PITS] tables
+# (e.g. 121 stalls across separate free-roam parking lots) or disjoint
+# multi-area pit lanes with huge jumps. Keep <= 60 pit spots.
 MAX_PIT_SPOTS = 60
 PIT_CLUSTER_GAP = 40.0   # metres: max XZ distance between neighbouring stalls
 PIT_CLUSTER_MAX_DY = 6.0 # metres: keep vertically stacked decks in separate clusters
@@ -849,7 +1779,8 @@ def select_pit_cluster(boxes, lane, max_spots=MAX_PIT_SPOTS,
 
     Free-roam AC highway tracks (e.g. hw_hiroshima) often scatter 100+ AC_PIT_*
     dummies across several parking areas kilometres apart. Projecting all of
-    them onto one line creates multi-kilometre pit-lane jumps and >60 pitspots.
+    them onto one line creates multi-kilometre pit-lane jumps and >60 pitspots,
+    which crashes AMS1 on load.
     """
     n = len(lane)
     if n == 0:
@@ -1019,33 +1950,103 @@ def pitlane_from_ac(pits, wps, ground):
 
     if align >= PIT_PARALLEL_ALIGN:
         # Parallel pit boxes: offset fast lane laterally toward main track if tarmac fits.
+        # On 2-row staggered pit areas (e.g. Battenbergring's 48 stalls across two rows),
+        # build one smooth monotonic fast lane along the track-side edge of the pit area
+        # clear of the main track rather than zig-zagging between rows.
         mid_b = boxes[len(boxes) // 2]
         mid_w = wps[nearest(mid_b)]
         nx, nz = -rz, rx
         if nx * (mid_w[0] - mid_b[0]) + nz * (mid_w[2] - mid_b[2]) < 0.0:
             nx, nz = -nx, -nz
+        ox, oz = boxes[0][0], boxes[0][2]
+        # On multi-row staggered pit areas (e.g. Battenbergring's two parallel rows
+        # at -7.0 m and -9.5 m), boxes[0] and boxes[-1] sit in different rows, which
+        # tilts (boxes[-1] - boxes[0]). Use the mean box heading when boxes are
+        # aligned so the pit fast lane stays strictly parallel to the rows.
+        hx_sum = sum(math.sin(b[3]) for b in boxes)
+        hz_sum = sum(math.cos(b[3]) for b in boxes)
+        hlen = math.hypot(hx_sum, hz_sum)
+        if hlen > 0.7 * len(boxes):
+            hrx, hrz = hx_sum / hlen, hz_sum / hlen
+            if hrx * rx + hrz * rz < 0.0:
+                hrx, hrz = -hrx, -hrz
+            rx, rz = hrx, hrz
+            nx, nz = -rz, rx
+            if nx * (mid_w[0] - mid_b[0]) + nz * (mid_w[2] - mid_b[2]) < 0.0:
+                nx, nz = -nx, -nz
+        us = [(bx - ox) * rx + (bz - oz) * rz for bx, _by, bz, _byaw in boxes]
+        vs = [(bx - ox) * nx + (bz - oz) * nz for bx, _by, bz, _byaw in boxes]
+        v_span = (max(vs) - min(vs)) if vs else 0.0
+        multi_row = v_span >= 1.0
+
+        def _clear_of_main(lx, lz):
+            wi = nearest((lx, 0.0, lz))
+            wx, _wy, wz, wh = wps[wi]
+            return math.hypot(lx - wx, lz - wz) >= max(4.2, float(wh) + 0.5)
+
         chosen_off = 0.0
-        for sign in (1.0, -1.0):
-            found = False
-            for off in PIT_PARALLEL_OFFSETS:
-                ok = sum(
-                    1 for bx, _by, bz, _byaw in boxes
-                    if ground.on_road(bx + nx * sign * off, bz + nz * sign * off)
-                )
-                if ok >= math.ceil(0.75 * len(boxes)):
-                    chosen_off = sign * off
-                    found = True
+        if multi_row:
+            u_lo, u_hi = min(us), max(us)
+            n_pts = max(4, int(round((u_hi - u_lo) / 5.0)) + 1)
+            u_samples = [u_lo + (u_hi - u_lo) * k / float(n_pts - 1) for k in range(n_pts)]
+            v_front = max(vs)
+            v_lane = v_front
+            for require_clear in (True, False):
+                found = False
+                for sign in (1.0, -1.0):
+                    v_base = v_front if sign > 0 else min(vs)
+                    for off in PIT_PARALLEL_OFFSETS + (1.5,):
+                        vl = v_base + sign * off
+                        ok = sum(
+                            1 for u in u_samples
+                            if ground.on_road(ox + rx * u + nx * vl, oz + rz * u + nz * vl)
+                            and (not require_clear
+                                 or _clear_of_main(ox + rx * u + nx * vl, oz + rz * u + nz * vl))
+                        )
+                        if ok >= math.ceil(0.75 * len(u_samples)):
+                            chosen_off = sign * off
+                            v_lane = vl
+                            found = True
+                            break
+                    if found:
+                        break
+                if found:
                     break
-            if found:
-                break
-        lateral_used = chosen_off
-        for bx, by, bz, byaw in boxes:
-            lx = bx + nx * chosen_off
-            lz = bz + nz * chosen_off
-            if chosen_off != 0.0 and not ground.on_road(lx, lz):
-                lx, lz = bx, bz
-            ly = ground.height(lx, lz, by) if ground.on_road(lx, lz) else by
-            lane.append((lx, ly, lz, byaw))
+            lateral_used = chosen_off
+            mean_yaw = math.atan2(rx, rz)
+            for u in u_samples:
+                lx = ox + rx * u + nx * v_lane
+                lz = oz + rz * u + nz * v_lane
+                near_b = min(boxes, key=lambda b: (b[0] - lx) ** 2 + (b[2] - lz) ** 2)
+                ly = ground.height(lx, lz, near_b[1]) if ground.on_road(lx, lz) else near_b[1]
+                lane.append((lx, ly, lz, mean_yaw))
+        else:
+            for require_clear in (True, False):
+                found = False
+                for sign in (1.0, -1.0):
+                    for off in PIT_PARALLEL_OFFSETS:
+                        ok = sum(
+                            1 for bx, _by, bz, _byaw in boxes
+                            if ground.on_road(bx + nx * sign * off, bz + nz * sign * off)
+                            and (not require_clear
+                                 or _clear_of_main(bx + nx * sign * off, bz + nz * sign * off))
+                        )
+                        if ok >= math.ceil(0.75 * len(boxes)):
+                            chosen_off = sign * off
+                            found = True
+                            break
+                    if found:
+                        break
+                if found:
+                    break
+            lateral_used = chosen_off
+            for bx, by, bz, byaw in boxes:
+                lx = bx + nx * chosen_off
+                lz = bz + nz * chosen_off
+                if chosen_off != 0.0 and not ground.on_road(lx, lz):
+                    lx, lz = bx, bz
+                ly = ground.height(lx, lz, by) if ground.on_road(lx, lz) else by
+                lane.append((lx, ly, lz, byaw))
     else:
         # Angled / perpendicular garages: project forward along each stall heading.
         kept_boxes = []
@@ -1082,12 +2083,13 @@ def pitlane_from_ac(pits, wps, ground):
     entry, exit_ = nearest(lane[0]), nearest(lane[-1])
 
     # Determine pit box side relative to pit lane travel direction for LeftHandedPits.
-    # cross(row_dir, lane->box): negative => boxes sit on left side (LeftHandedPits=1).
+    # In AMS1 left-handed space, LEFT = (-rz, +rx), so dot(box - lane, LEFT) > 0
+    # means boxes sit on driver's left (LeftHandedPits=1, side=-1).
     cross_sum = 0.0
     for bx, _by, bz, _byaw in boxes:
         near_l = min(lane, key=lambda lp: (lp[0] - bx) ** 2 + (lp[2] - bz) ** 2)
         cross_sum += rx * (bz - near_l[2]) - rz * (bx - near_l[0])
-    side = -1 if cross_sum < -0.5 else 1
+    side = -1 if cross_sum > 0.5 else 1
 
     # Garages sit directly at AC's verified AC_PIT_* spawn positions & headings.
     garages = list(boxes)
@@ -1174,22 +2176,43 @@ def build(track_dir, out_path, layout):
     # key (convert_track.key_stem).
     valid = {convert_track.key_stem(key) for key, info in surf.items()
              if info["valid"]} - {""}
-    print("drivable surface keys: %s" % ", ".join(sorted(valid)))
+    paved_keys = paved_surface_keys(surf, convert_track.key_stem)
+    print("drivable surface keys: %s (paved: %s)"
+          % (", ".join(sorted(valid)), ", ".join(sorted(paved_keys))))
     starts, pits, hotlaps = [], [], []
-    road, solid = TriangleBuffer(), TriangleBuffer()
+    road, paved_road, solid = TriangleBuffer(), TriangleBuffer(), TriangleBuffer()
     for path in paths:
         _memory_log(diagnostics, "model collection start",
                     "file=%s bytes=%d" % (os.path.basename(path),
                                            os.path.getsize(path)))
-        k = KN5(path, geometry=True, placement=placed.get(path))
-        solid_before, road_before = len(solid), len(road)
+        # Peek headers first (geometry=False) so pure visual KN5 files (trees,
+        # bushes, ocean, cars, signs) are never unpacked into vertex arrays.
+        k_hdr = KN5(path, geometry=False, placement=placed.get(path))
+        has_phys = False
         hl = []
-        st, pt, _rd, _sd = collect(k, valid, road, solid, hotlaps=hl)
-        starts += st
-        pits += pt
+        for n_hdr in k_hdr.walk():
+            if n_hdr.type == 1 and n_hdr.matrix:
+                if n_hdr.name.startswith("AC_START"):
+                    m = world_matrix(n_hdr)
+                    starts.append(((m[12], m[13], m[14]), yaw_of(m), n_hdr.name))
+                elif n_hdr.name.startswith("AC_PIT"):
+                    m = world_matrix(n_hdr)
+                    pits.append(((m[12], m[13], m[14]), yaw_of(m), n_hdr.name))
+                elif n_hdr.name.startswith("AC_HOTLAP_START"):
+                    m = world_matrix(n_hdr)
+                    hl.append(((m[12], m[13], m[14]), yaw_of(m), n_hdr.name))
+            elif n_hdr.type in (2, 3) and n_hdr.vertex_count and n_hdr.name[:1].isdigit():
+                has_phys = True
         hotlaps += hl
-        del k
-        gc.collect()
+        del k_hdr
+        solid_before, road_before = len(solid), len(road)
+        if has_phys:
+            k = KN5(path, geometry=True, placement=placed.get(path))
+            collect(k, valid, road, solid)
+            if paved_keys != valid:
+                collect(k, paved_keys, paved_road, TriangleBuffer())
+            del k
+            gc.collect()
         _memory_log(
             diagnostics, "model collection complete",
             "file=%s solid_triangles=%d road_triangles=%d" %
@@ -1217,45 +2240,60 @@ def build(track_dir, out_path, layout):
     if not road:
         raise SystemExit("no ROAD meshes found, cannot fit a path")
 
+    corridor_road = paved_road if len(paved_road) else road
     ac_line = [mirror_pos(p) for p in read_fast_lane(layout_root)]
     if ac_line:
-        pts, length = resample_line(ac_line, SPACING)
-        grid = RoadGrid(road, diagnostics=diagnostics, label="road")
-        dist = grid.clearance()
-        grid.dist = dist
-        wps = []
-        for x, y, z in pts:
-            gi = grid.gz(z) * grid.w + grid.gx(x)
-            half = dist[gi] * grid.cell if 0 <= gi < len(dist) else 6.0
-            wps.append((x, y, z, half))
-        on = sum(1 for x, _y, z, _h in wps if grid.on_road(x, z))
-        print("using AC's racing line: %d points -> %d waypoints, %.0f m, "
-              "%d on road" % (len(ac_line), len(wps), length, on))
+        guide_pts = ac_line
+        grid = None
     else:
         loop, grid = fit_loop(road, seed=starts[0][0] if starts else None,
                               diagnostics=diagnostics)
-        wps, length = resample(loop)
+        guide_pts = [(p[0], p[1], p[2]) for p in loop]
+        if hasattr(grid, "dist"):
+            del grid.dist
+
+    corridor_filter = (
+        list(guide_pts)
+        + [p for p, _y, _nm in starts]
+        + [p for p, _y, _nm in pits]
+    )
+    road_probe = SurfaceProbe(corridor_road, cell=8.0, corridor_pts=corridor_filter, corridor_pad=45.0)
+    probe = SurfaceProbe(solid, cell=8.0, corridor_pts=corridor_filter, corridor_pad=45.0)
+    wall_probe = WallProbe(solid, cell=8.0, corridor_pts=corridor_filter, corridor_pad=45.0)
+    pit_road_probe = (
+        road_probe if corridor_road is road
+        else SurfaceProbe(road, cell=8.0, corridor_pts=corridor_filter, corridor_pad=45.0)
+    )
+    del road
+    del paved_road
+    del solid
+    gc.collect()
+
+    wps, wp_meta, length, is_open, groove_w = build_track_waypoints(
+        guide_pts, road_probe, probe, wall_probe, spacing=SPACING,
+        all_road_probe=pit_road_probe,
+    )
+    del wall_probe
+
+    if grid is None:
+        ground = ProbeGround(pit_road_probe, probe)
+    else:
+        ground = grid
+        ground.probe = probe
+
+    if ac_line:
+        on = sum(1 for x, _y, z, _h in wps if ground.on_road(x, z))
+        print("using AC's racing line (%s): %d points -> %d waypoints, %.0f m, "
+              "%d on road" % ("open stage" if is_open else "closed circuit",
+                              len(ac_line), len(wps), length, on))
     if not starts:
         starts, fb_src = fallback_grid_starts(starts, wps=wps)
         if fb_src:
             print("no AC_START/AC_PIT/AC_HOTLAP_START markers found; "
                   "synthesized %d grid spot(s) from waypoints" % len(starts))
     n = len(wps)
-    print("grid %d, pits %d, road triangles %d" % (len(starts), len(pits), len(road)))
+    print("grid %d, pits %d" % (len(starts), len(pits)))
     print("path %d waypoints, %.1f m around" % (n, length))
-
-    # Keep road coverage for pit/garage checks; the all-surface data is only
-    # needed by the exact height probe.
-    if hasattr(grid, "dist"):
-        del grid.dist
-    if ac_line:
-        del dist
-    del road
-
-    probe = SurfaceProbe(solid)
-    ground = grid
-    ground.probe = probe
-    del solid
 
     # AC's start and pit markers sit at the centre of a marker box, typically a
     # couple of metres up, so cars spawn in mid air and fall. Drop each one onto
@@ -1303,7 +2341,8 @@ def build(track_dir, out_path, layout):
         print("garages: at AC's start spots (no AC_PIT markers)")
     pit_teams = assign_pit_team_garages(pit_boxes, pit_garages)
     total_wp = len(wps) + (len(pl["lane"]) + len(pit_teams) if pl else 0)
-    grid_path_offsets, start_wp = start_grid_path_offsets(wps, starts)
+    blend_start_grid_center(wps, starts, wp_meta)
+    grid_path_offsets, start_wp = start_grid_path_offsets(wps, starts, wp_meta=wp_meta)
 
     L = []
     a = L.append
@@ -1369,11 +2408,14 @@ def build(track_dir, out_path, layout):
     a("sector_1_length=%.6f" % (length / SECTORS))
     a("sector_2_length=%.6f" % (length * 2 / SECTORS))
     a("LeftHandedPits=%d" % (1 if pl and pl["side"] < 0 else 0))
-    a("FuelUse=55000.000000")
-    a("AIBrakingStiffness=(1.0000,1.0000,0.9000)")
+    # Stock AMS1 tracks scale FuelUse linearly with lap length (~14.5-15.4/m on
+    # Ascurra/Bathurst). Hardcoding 55000 starves AI cars on 12+ km circuits.
+    a("FuelUse=%.6f" % max(10000.0, length * 15.0))
+    a("AIBrakingStiffness=(0.9000,0.9000,0.8500)")
+    a("slowwhenpushed=0.35")
     a("LaneSpacing=%.2f" % LANE_SPACING)
-    a("GrooveWidth=4.500000")
-    a("GrooveWidthWet=4.000000")
+    a("GrooveWidth=%.6f" % groove_w)
+    a("GrooveWidthWet=%.6f" % (groove_w * 0.72))
     a("IntermediateFogLevel=(0.1250)")
     a("IntermediateFogPlanes=(175.0,675.0)")
     a("RainyFogPlanes=(0.0,150.0)")
@@ -1387,34 +2429,35 @@ def build(track_dir, out_path, layout):
     a("BestTime=(0.0000)")
     a("WorstAdjust=(0.8000)")
     a("MidAdjust=(1.0000)")
-    a("BestAdjust=(1.2000)")
+    a("BestAdjust=(1.1500)")
+    a("AIRange=(0.0500)")
+    a("AIDraftStickiness=(3.0000)")
 
+    main_scores = []
     dist = 0.0
     for i in range(n):
-        x, y, z, half = wps[i]
+        x, y, z, _half = wps[i]
         nx, ny, nz, _ = wps[(i + 1) % n]
         vx, vy, vz = nx - x, ny - y, nz - z
-        flen = math.hypot(vx, vz) or 1.0
-        fx, fz = vx / flen, vz / flen
-        # normal is up on a flat surface, perp is normal x forward
-        px, pz = -fz, fx
-        half = max(4.0, min(half, 15.0))
+        wm = wp_meta[i]
+        px, py, pz = wm["perp"]
+        nxn, nyn, nzn = wm["normal"]
         lane_left, lane_right = grid_path_offsets[i]
 
         a("wp_pos=(%.4f,%.4f,%.4f)" % (x, y, z))
-        a("wp_perp=(%.4f,0.0000,%.4f)" % (px, pz))
-        a("wp_normal=(0.0000,1.0000,0.0000)")
+        a("wp_perp=(%.4f,%.4f,%.4f)" % (px, py, pz))
+        a("wp_normal=(%.4f,%.4f,%.4f)" % (nxn, nyn, nzn))
         a("wp_vect=(%.4f,%.4f,%.4f)" % (vx, vy, vz))
         a("wp_width=(%.3f,%.3f,%.3f,%.3f)" %
-          (half, half, half + AI_BOUNDARY_MARGIN, half + AI_BOUNDARY_MARGIN))
-        a("wp_dwidth=(%.3f,%.3f,0.000,0.000)" %
-          (half + AI_BOUNDARY_MARGIN, half + AI_BOUNDARY_MARGIN))
-        a("wp_path=(0.0000,0.0000)")
+          (wm["road_l"], wm["road_r"], wm["far_l"], wm["far_r"]))
+        a("wp_dwidth=(%.3f,%.3f,0.000,0.000)" % (wm["coll_l"], wm["coll_r"]))
+        a("wp_path=(%.4f,%.4f)" % (wm["dry_lat"], wm["wet_lat"]))
         a("wp_lockedAlpha=(0)")
         a("wp_galpha=(0.0000)")
-        a("wp_groove_lat=(0.000000)")
+        a("wp_groove_lat=(%.6f)" % wm["groove_lat"])
         a("wp_test_speed=(25.000000)")
         sector = min(SECTORS - 1, int(dist / (length / SECTORS)))
+        main_scores.append((sector, dist))
         a("wp_score=(%d,%.3f)" % (sector, dist))
         a("wp_cheat=(25.0000)")
         a("wp_wpse=(0,0)")
@@ -1424,7 +2467,7 @@ def build(track_dir, out_path, layout):
         a("wp_multipathlat=(%.4f, %.4f)" % (lane_left, lane_right))
         a("wp_pitlane=(%d)" % (1 if pl and i == pl["entry"] else 0))
         if pl and i == pl["entry"]:
-            a("WP_PTRS=(%d,%d,%d,1)" % ((i - 1) % n, (i + 1) % n, n))
+            a("WP_PTRS=(%d,%d,%d,0)" % ((i - 1) % n, (i + 1) % n, n))
         else:
             a("WP_PTRS=(%d,%d,-1,0)" % ((i - 1) % n, (i + 1) % n))
         dist += math.hypot(vx, vz)
@@ -1441,17 +2484,15 @@ def build(track_dir, out_path, layout):
             else:
                 nx_, ny_, nz_, _ = wps[pl["exit"]]
             vx, vy, vz = nx_ - x, ny_ - y, nz_ - z
-            # Derive pitlane perpendicular from actual lane tangent (not box yaw)
-            # so xpitin/xpitout gates always span across the lane even when
-            # AC_PIT boxes are angled perpendicular to the pit lane.
             if j < m - 1 and math.hypot(vx, vz) > 1e-3:
                 tx_, tz_ = vx, vz
             elif j > 0 and math.hypot(x - lane[j - 1][0], z - lane[j - 1][2]) > 1e-3:
                 tx_, tz_ = x - lane[j - 1][0], z - lane[j - 1][2]
             else:
                 tx_, tz_ = math.sin(yaw), math.cos(yaw)
-            tlen = math.hypot(tx_, tz_) or 1.0
-            px, pz = -tz_ / tlen, tx_ / tlen
+            px, pz = ams1_right_xz(tx_, tz_)
+            near_main = min(range(n), key=lambda k: (wps[k][0] - x) ** 2 + (wps[k][2] - z) ** 2)
+            p_sec, p_dist = main_scores[near_main]
             a("wp_pos=(%.4f,%.4f,%.4f)" % (x, y, z))
             a("wp_perp=(%.4f,0.0000,%.4f)" % (px, pz))
             a("wp_normal=(0.0000,1.0000,0.0000)")
@@ -1463,7 +2504,7 @@ def build(track_dir, out_path, layout):
             a("wp_galpha=(0.0000)")
             a("wp_groove_lat=(0.000000)")
             a("wp_test_speed=(15.000000)")
-            a("wp_score=(0,%.3f)" % (j * 5.0))
+            a("wp_score=(%d,%.3f)" % (p_sec, p_dist))
             a("wp_cheat=(15.0000)")
             a("wp_wpse=(0,0)")
             a("wp_branchID=(1)")
@@ -1471,7 +2512,7 @@ def build(track_dir, out_path, layout):
             a("wp_lockedLats=(0)")
             a("wp_multipathlat=(-1.5000, 1.5000)")
             a("wp_pitlane=(1)")
-            a("WP_PTRS=(%d,%d,-1,0)" % (prev, nxt))
+            a("WP_PTRS=(%d,%d,%d,1)" % (prev, nxt, near_main))
 
         # Pit box waypoints in AMS1/rF1 use branchID >= 106 (never 0 or 1,
         # which belong to the main track and pitlane) and link back onto the
@@ -1484,9 +2525,12 @@ def build(track_dir, out_path, layout):
             lane_out = n + min(m - 1, near + 1)
             box_idx = base + bi
             bid = 106 + bi
+            near_main = min(range(n), key=lambda k: (wps[k][0] - bx) ** 2 + (wps[k][2] - bz) ** 2)
+            b_sec, b_dist = main_scores[near_main]
             fx, fz = math.sin(byaw), math.cos(byaw)
+            px, pz = ams1_right_xz(fx, fz)
             a("wp_pos=(%.4f,%.4f,%.4f)" % (bx, by, bz))
-            a("wp_perp=(%.4f,0.0000,%.4f)" % (-fz, fx))
+            a("wp_perp=(%.4f,0.0000,%.4f)" % (px, pz))
             a("wp_normal=(0.0000,1.0000,0.0000)")
             a("wp_vect=(%.4f,0.0000,%.4f)" % (fx * 5.0, fz * 5.0))
             a("wp_width=(3.000,3.000,3.000,3.000)")
@@ -1496,7 +2540,7 @@ def build(track_dir, out_path, layout):
             a("wp_galpha=(0.0000)")
             a("wp_groove_lat=(0.000000)")
             a("wp_test_speed=(0.000000)")
-            a("wp_score=(0,0.000)")
+            a("wp_score=(%d,%.3f)" % (b_sec, b_dist))
             a("wp_cheat=(0.0000)")
             a("wp_wpse=(0,0)")
             a("wp_branchID=(%d)" % bid)
