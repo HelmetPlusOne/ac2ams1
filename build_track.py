@@ -256,6 +256,8 @@ def main():
                     help="strip unused collision FaceData/NormalData on CollTarget=False GMTs and dummy UVTangents on flat-normal cutouts (default enabled; overrides ac2ams1.ini [track] strip_unused_gmt_data)")
     ap.add_argument("--track-shadows", choices=("compact", "off", "full"), default=None,
                     help="AMS1 track shadow casting mode: compact (default), off, or full (overrides ac2ams1.ini [track] track_shadows)")
+    ap.add_argument("--aiw-narrow-mode", choices=("auto", "on", "off"), default=None,
+                    help="narrow/tight-track AIW mode: auto (default), on, or off (overrides ac2ams1.ini [track] aiw_narrow_mode)")
     ap.add_argument("--grain", default="2")
     ap.add_argument("--detail-metres", default="2.0",
                     help="how often the game repeats a second stage detail texture")
@@ -331,6 +333,10 @@ def main():
         args.track_shadows = config["track_shadows"]
     else:
         args.track_shadows = steam_paths.validate_track_shadows(args.track_shadows)
+    if args.aiw_narrow_mode is None:
+        args.aiw_narrow_mode = config["aiw_narrow_mode"]
+    else:
+        args.aiw_narrow_mode = steam_paths.validate_aiw_narrow_mode(args.aiw_narrow_mode)
 
     if not args.blender:
         args.blender = steam_paths.BLENDER
@@ -373,7 +379,8 @@ def main():
                              use_default_road_bump_amp=args.use_default_road_bump_amp,
                              mesh_coarsening=args.mesh_coarsening,
                              strip_unused_gmt_data=args.strip_unused_gmt_data,
-                             track_shadows=args.track_shadows):
+                             track_shadows=args.track_shadows,
+                             aiw_narrow_mode=args.aiw_narrow_mode):
         raise SystemExit(1)
     print("\nconverting %s" % track)
 
@@ -403,7 +410,8 @@ def main():
                   "--texconv", steam_paths.TEXCONV, "--jobs", str(args.jobs)))
 
     step(4, "waypoints, grid and pit lane")
-    run(stage_cmd("make_aiw.py", args.track_dir, os.path.join(out, track + ".AIW"), *lay))
+    run(stage_cmd("make_aiw.py", args.track_dir, os.path.join(out, track + ".AIW"),
+                  "--narrow-mode", args.aiw_narrow_mode, *lay))
 
     step(5, "trackside cameras")
     run(stage_cmd("make_cam.py", args.track_dir, os.path.join(out, track + ".cam"),

@@ -8,8 +8,9 @@ Converted tracks are automatically installed into the `out\` folder next to `ac2
 
 ## Changelog
 
-### TBD
+### 4 Dec 2026
 
+- **Narrow-track AIW mode & multi-level pit/gate fixes (`aiw_narrow_mode`)**: Added `[track] aiw_narrow_mode` (`auto`/`on`/`off`) for tight kart/rally tracks (finer spacing, center-biased racing line, scaled `LaneSpacing`/launch hold, curvature speed profile); uses AC `pit_lane.ai` with 3D elevation-aware pit matching and clamps `xpitin`/`xpitout`/`xsector` width and height against adjacent lanes and overhead decks.
 - **CSP `[Material_PBR]` & `extension/` stub textures**: Parses `[Material_PBR]` (`TextureAlbedo`/`TextureNormal`/`TextureSpecular`) and shorthand `RESOURCE_n = txSlot, file` bindings in `ext_config.ini`, replacing tiny embedded KN5 placeholder stubs (e.g. 4×4 grey DDS on `rsr_scotkart_remaster`) in-place from `extension/`.
 - **Optional road/kerb procedural bump disable (`use_default_road_bump_amp`)**: Added `[track] use_default_road_bump_amp` (`true` default) in `ac2ams1.ini` and CLI; setting it to `false` zeroes `RoadBumpAmp` and `RumbleBumpAmp` in the copied `.tdf` file for smoother roads.
 - **AIW path, corridor, start-grid & pitlane rewrite**: Rewrote AIW generation with right-hand `wp_perp`/`wp_normal`, strict corridors, C2 minimum-curvature racing lines, non-crossing `wp_multipathlat` start lanes, side-road spike filtering, 3D wall raycasting, duplicate `surfaces.ini` handling, scaled `FuelUse`, and clean staggered pit lanes.

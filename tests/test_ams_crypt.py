@@ -3141,6 +3141,238 @@ class StandaloneCliTests(unittest.TestCase):
             self.assertEqual(os.path.getsize(os.path.join(tex_dir, "real_embedded.dds")), 1028)
             self.assertGreater(os.path.getsize(os.path.join(tex_dir, "from_texture_dir.dds")), 4000)
 
+    def test_narrow_track_aiw_detection_centering_and_config(self):
+        import math
+        import make_aiw
+        import steam_paths
+
+        # 1. Config parsing & validation for aiw_narrow_mode
+        with tempfile.TemporaryDirectory() as root:
+            cfg_def = steam_paths.load_config(base_dir=root)
+            self.assertEqual(cfg_def["aiw_narrow_mode"], "auto")
+            self.assertEqual(cfg_def["aiw_narrow_mode_source"], "default")
+
+            ini_path = os.path.join(root, steam_paths.INI_NAME)
+            with open(ini_path, "w", encoding="utf-8") as f:
+                f.write("[track]\naiw_narrow_mode=on\n")
+            cfg_on = steam_paths.load_config(base_dir=root)
+            self.assertEqual(cfg_on["aiw_narrow_mode"], "on")
+            self.assertEqual(cfg_on["aiw_narrow_mode_source"], "ini")
+
+            with open(ini_path, "w", encoding="utf-8") as f:
+                f.write("[track]\naiw_narrow_mode=bogus\n")
+            with self.assertRaises(ValueError):
+                steam_paths.load_config(base_dir=root)
+
+        # Helper ring track probe with configurable radius and half-width
+        class _RingProbe:
+            def __init__(self, r_mid, half_w):
+                self.r_mid = r_mid
+                self.half_w = half_w
+
+            def nearest(self, x, y, z, max_dy=2.5):
+                r = math.hypot(x, z)
+                return 0.0 if abs(r - self.r_mid) <= self.half_w else None
+
+            def below(self, x, y, z, reach=1.5):
+                return self.nearest(x, y, z, max_dy=reach)
+
+        class _RingWall:
+            def __init__(self, r_mid, half_w):
+                self.r_mid = r_mid
+                self.half_w = half_w
+
+            def raycast(self, x, y, z, dx, dz, max_dist=22.0):
+                # Distance until leaving ring walls
+                d = 0.0
+                while d <= max_dist:
+                    r = math.hypot(x + dx * d, z + dz * d)
+                    if abs(r - self.r_mid) > self.half_w:
+                        return max(0.0, d - 0.1)
+                    d += 0.1
+                return max_dist
+
+        # 2. Wide circuit (R=40m, width=12m) -> NOT narrow
+        wide_pts = [
+            (40.0 * math.cos(2 * math.pi * i / 80), 0.0, 40.0 * math.sin(2 * math.pi * i / 80))
+            for i in range(80)
+        ]
+        wide_probe = _RingProbe(40.0, 6.0)
+        wide_info = make_aiw.analyze_track_narrowness(wide_pts, wide_probe)
+        self.assertFalse(wide_info["is_narrow"])
+        self.assertGreater(wide_info["med_width"], 10.0)
+
+        # 3. Narrow tight kart stadium (R=6m hairpins + 30m straights, width=5m)
+        #    -> narrow & tight spacing (~2.3m), significantly denser than 4.5m.
+        class _StadiumProbe:
+            def __init__(self, half_straight, r_turn, half_w):
+                self.hs = half_straight
+                self.r = r_turn
+                self.hw = half_w
+
+            def _dist(self, x, z):
+                cx = max(-self.hs, min(self.hs, x))
+                return abs(math.hypot(x - cx, z) - self.r)
+
+            def nearest(self, x, y, z, max_dy=2.5):
+                return 0.0 if self._dist(x, z) <= self.hw else None
+
+            def below(self, x, y, z, reach=1.5):
+                return self.nearest(x, y, z, max_dy=reach)
+
+        class _StadiumWall:
+            def __init__(self, probe):
+                self.probe = probe
+
+            def raycast(self, x, y, z, dx, dz, max_dist=22.0):
+                d = 0.0
+                while d <= max_dist:
+                    if self.probe.nearest(x + dx * d, y, z + dz * d) is None:
+                        return max(0.0, d - 0.1)
+                    d += 0.1
+                return max_dist
+
+        hs, rt = 15.0, 6.0
+        narrow_pts = []
+        for k in range(15):
+            narrow_pts.append((-hs + 2.0 * hs * k / 15.0, 0.0, rt))
+        for k in range(20):
+            ang = math.pi * 0.5 - math.pi * k / 20.0
+            narrow_pts.append((hs + rt * math.cos(ang), 0.0, rt * math.sin(ang)))
+        for k in range(15):
+            narrow_pts.append((hs - 2.0 * hs * k / 15.0, 0.0, -rt))
+        for k in range(20):
+            ang = -math.pi * 0.5 - math.pi * k / 20.0
+            narrow_pts.append((-hs + rt * math.cos(ang), 0.0, rt * math.sin(ang)))
+
+        narrow_probe = _StadiumProbe(hs, rt, 2.5)
+        narrow_wall = _StadiumWall(narrow_probe)
+        narrow_info = make_aiw.analyze_track_narrowness(narrow_pts, narrow_probe)
+        self.assertTrue(narrow_info["is_narrow"])
+        self.assertLess(narrow_info["med_width"], 6.0)
+        self.assertLessEqual(narrow_info["spacing"], 2.5)
+
+        wps_std, meta_std, _, _, _ = make_aiw.build_track_waypoints(
+            narrow_pts, narrow_probe, narrow_probe, narrow_wall,
+            spacing=make_aiw.SPACING, narrow=False,
+        )
+        wps_nar, meta_nar, _, _, _ = make_aiw.build_track_waypoints(
+            narrow_pts, narrow_probe, narrow_probe, narrow_wall,
+            spacing=narrow_info["spacing"], narrow=True,
+        )
+        # Narrow mode produces finer waypoints, keeps driving line closer to center,
+        # and lowers curvature test_speed below 25 m/s in tight corners.
+        self.assertGreater(len(wps_nar), len(wps_std))
+        max_lat_std = max(abs(m["dry_lat"]) for m in meta_std)
+        max_lat_nar = max(abs(m["dry_lat"]) for m in meta_nar)
+        self.assertLessEqual(max_lat_nar, max_lat_std + 0.05)
+        self.assertLess(max_lat_nar, 0.55)
+        self.assertTrue(all(abs(m["test_speed"] - 25.0) < 1e-6 for m in meta_std))
+        self.assertLess(min(m["test_speed"] for m in meta_nar), 15.0)
+
+        # 4. Narrow start_grid_path_offsets keeps multipathlat tighter than +-1.5m
+        starts = [((0.0, 0.0, rt), 0.0, "AC_START_0")]
+        offs, _ = make_aiw.start_grid_path_offsets(
+            wps_nar, starts, wp_meta=meta_nar, narrow=True, lane_spacing=1.8,
+        )
+        self.assertLessEqual(max(abs(l) for l, _ in offs), 1.45)
+        self.assertLessEqual(max(abs(r) for _, r in offs), 1.45)
+
+    def test_multilevel_pit_lane_ai_and_safe_pit_gate_clamping(self):
+        import struct
+        import finalize_track
+        import make_aiw
+
+        class _FlatGround:
+            def on_road(self, x, z):
+                return True
+
+            def height(self, x, z, ref=0.0):
+                return ref
+
+        # Build a two-level main track:
+        #   wp 0..19: ground floor (y=0.0) running +Z at x=0 (z=0..57)
+        #   wp 20..39: upper deck (y=3.0) running -Z right above the pit area at x=12 (z=57..0)
+        wps = []
+        for i in range(20):
+            wps.append((0.0, 0.0, float(i * 3), 2.5))
+        for i in range(20):
+            wps.append((12.0, 3.0, float((19 - i) * 3), 2.5))
+
+        # Ground-floor pit stalls at x=10, y=0.0, facing +Z (opposite of the upper deck above them!)
+        pits = [((10.0, 0.0, float(15 + i * 5)), 0.0, "AC_PIT_%d" % i) for i in range(5)]
+        # AC pit_lane.ai: peels off ground floor at z=0, runs along x=10 (y=0) past boxes,
+        # rejoins ground floor at z=57
+        pit_ai_pts = [
+            (0.2, 0.0, 0.0),
+            (0.5, 0.0, 3.0),
+            (5.0, 0.0, 6.0),
+            (10.0, 0.0, 10.0),
+            (10.0, 0.0, 20.0),
+            (10.0, 0.0, 30.0),
+            (10.0, 0.0, 40.0),
+            (10.0, 0.0, 48.0),
+            (5.0, 0.0, 54.0),
+            (0.4, 0.0, 57.0),
+        ]
+
+        # 1. With AC pit_lane.ai: entry/exit must stay on ground floor (wp 0..19), not upper deck (20..39)
+        pl = make_aiw.pitlane_from_ac(pits, wps, _FlatGround(), pit_ai_pts=pit_ai_pts)
+        self.assertIsNotNone(pl)
+        self.assertTrue(pl.get("from_pit_ai"))
+        self.assertLess(pl["entry"], 20)
+        self.assertLess(pl["exit"], 20)
+        # Pit boxes stay in forward +Z order (not reversed by overhead deck!)
+        self.assertLess(pl["boxes"][0][2], pl["boxes"][-1][2])
+
+        # 2. Fallback without pit_lane.ai: 3D _nearest_main_wp stays on ground floor and preserves box heading
+        pl_fb = make_aiw.pitlane_from_ac(pits, wps, _FlatGround(), pit_ai_pts=None)
+        self.assertIsNotNone(pl_fb)
+        self.assertLess(pl_fb["entry"], 20)
+        self.assertLess(pl_fb["exit"], 20)
+        self.assertLess(pl_fb["boxes"][0][2], pl_fb["boxes"][-1][2])
+
+        # 3. stage_pit_gates places xpitin/xpitout bracketing the pit boxes, clear of main track,
+        #    and clamped vertically below the y=3.0 upper bridge deck!
+        with tempfile.TemporaryDirectory() as root:
+            aiw_path = os.path.join(root, "multi.AIW")
+            lines = ["[PITS]"]
+            for bi, (bx, by, bz, _byaw) in enumerate(pl["boxes"]):
+                lines.append("TeamIndex=%d" % bi)
+                lines.append("PitPos=(%.3f,%.3f,%.3f)" % (bx, by, bz))
+            lines.append("[Waypoint]")
+            for i, (x, y, z, hw) in enumerate(wps):
+                lines.extend([
+                    "wp_pos=(%.4f,%.4f,%.4f)" % (x, y, z),
+                    "wp_perp=(1.0000,0.0000,0.0000)",
+                    "wp_width=(%.3f,%.3f,%.3f,%.3f)" % (hw, hw, hw, hw),
+                    "wp_score=(%d,%.3f)" % (min(2, i // 14), i * 3.0),
+                    "wp_branchID=(0)",
+                ])
+            for x, y, z, _yaw in pl["lane"]:
+                lines.extend([
+                    "wp_pos=(%.4f,%.4f,%.4f)" % (x, y, z),
+                    "wp_perp=(1.0000,0.0000,0.0000)",
+                    "wp_width=(2.000,2.000,2.500,2.500)",
+                    "wp_score=(0,0.000)",
+                    "wp_branchID=(1)",
+                ])
+            with open(aiw_path, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+
+            gmts_dir = os.path.join(root, "gmts")
+            os.makedirs(gmts_dir)
+            finalize_track.stage_pit_gates(gmts_dir, aiw_path)
+            for gname in ("xpitin", "xpitout"):
+                with open(os.path.join(gmts_dir, gname + ".gmt"), "rb") as fh:
+                    d = fh.read()
+                corners = struct.unpack_from("<24f", d, 0x00C)
+                xs, ys = corners[0::3], corners[1::3]
+                # Must stay strictly below the y=3.0 upper deck!
+                self.assertLess(max(ys), 2.8)
+                # Must stay clear of ground-floor main track at x=0 (half_w=2.5)
+                self.assertGreater(min(xs), 2.5)
+
 
 if __name__ == "__main__":
     unittest.main()
