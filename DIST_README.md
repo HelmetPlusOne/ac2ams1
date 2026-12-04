@@ -188,7 +188,6 @@ of proprietary template files copied from local game installations:
   - `data\ams1\GameData\Locations\terrain.tdf` — stock AMS1 terrain template.
   - `data\ams1\GameData\Locations\sky\SRPL_SKY3_DOME1.GMT` and `SRPL_SKY3_SUN1.GMT` — stock AMS1 skybox meshes required by the scene loader.
 
-## Notes
+## Warning
 
-- Converted tracks contain the original track's models and textures; do not
-  redistribute converted content without permission from the original authors.
+**Converted tracks are derivative works containing copyrighted assets from the original track, and conversion grants no license or distribution rights. They are strictly for personal, non-commercial use; do not upload, share, or redistribute converted content without explicit permission from the original copyright holders (unless expressly permitted by the source track's license).**
