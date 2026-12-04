@@ -31,6 +31,7 @@ INI_NAME = "ac2ams1.ini"
 DEFAULT_TEXTURE_SCALE = 0.5
 DEFAULT_TEXTURE_SCALE_MIN_SIZE = 1024
 DEFAULT_ROAD_SMOOTHNESS = 0.5
+DEFAULT_USE_DEFAULT_ROAD_BUMP_AMP = True
 DEFAULT_MESH_COARSENING = 0.0
 DEFAULT_STRIP_UNUSED_GMT_DATA = True
 DEFAULT_TRACK_SHADOWS = "compact"
@@ -281,6 +282,8 @@ def load_config(base_dir=None):
         "road_smoothness": DEFAULT_ROAD_SMOOTHNESS,
         "road_smoothness_source": "default",
         "road_smooth_sigma": road_smoothness_to_sigma(DEFAULT_ROAD_SMOOTHNESS),
+        "use_default_road_bump_amp": DEFAULT_USE_DEFAULT_ROAD_BUMP_AMP,
+        "use_default_road_bump_amp_source": "default",
         "mesh_coarsening": DEFAULT_MESH_COARSENING,
         "mesh_coarsening_source": "default",
         "strip_unused_gmt_data": DEFAULT_STRIP_UNUSED_GMT_DATA,
@@ -343,6 +346,12 @@ def load_config(base_dir=None):
         result["road_smoothness"] = smoothness
         result["road_smoothness_source"] = "ini"
         result["road_smooth_sigma"] = road_smoothness_to_sigma(smoothness)
+    if parser.has_option("track", "use_default_road_bump_amp"):
+        raw = parser.get("track", "use_default_road_bump_amp").strip()
+        result["use_default_road_bump_amp"] = parse_bool_option(
+            raw, "[track] use_default_road_bump_amp"
+        )
+        result["use_default_road_bump_amp_source"] = "ini"
     if parser.has_option("track", "mesh_coarsening"):
         raw = parser.get("track", "mesh_coarsening").strip()
         try:

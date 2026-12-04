@@ -997,6 +997,17 @@ def stage_pit_gates(stage_dir, aiw_path):
     return blocks
 
 
+def zero_tdf_road_bump_amp(tdf_text):
+    """Zero RoadBumpAmp and RumbleBumpAmp [TRACKVARS] in a copied AMS1 .tdf."""
+    tdf_text = re.sub(
+        r"(?im)^(\s*RoadBumpAmp\s*=\s*)([^\s#;/]+)", r"\g<1>0.000", tdf_text
+    )
+    tdf_text = re.sub(
+        r"(?im)^(\s*RumbleBumpAmp\s*=\s*)([^\s#;/]+)", r"\g<1>0.000", tdf_text
+    )
+    return tdf_text
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("out_dir", help="out/<track> from convert_track.py")
@@ -1020,6 +1031,9 @@ def main():
                     help="path to texconv.exe for converting menu images (defaults to bundled dist texconv.exe)")
     ap.add_argument("--road-smoothness", type=float, default=None,
                     help="road surface smoothing in [0.0, 1.0] mapped uniformly to sigma in [0m, 8m] (0 disables, 0.5 -> 4m default, 1.0 -> 8m max; default from ac2ams1.ini / 0.5)")
+    ap.add_argument("--use-default-road-bump-amp",
+                    action=argparse.BooleanOptionalAction, default=None,
+                    help="keep AMS1 default RoadBumpAmp/RumbleBumpAmp from terrain.tdf (default from ac2ams1.ini / true; false zeroes RoadBumpAmp and RumbleBumpAmp in the copied .tdf)")
     ap.add_argument("--mesh-coarsening", type=float, default=None,
                     help="mesh coarsening strength in [0.0, 1.0] (controls rF1 vertex normal dedup tolerance; default from ac2ams1.ini / 0.0)")
     ap.add_argument("--strip-unused-gmt-data",
@@ -1042,6 +1056,8 @@ def main():
         eff_road_smooth_sigma = steam_paths.road_smoothness_to_sigma(args.road_smoothness)
     except ValueError as exc:
         raise SystemExit("--road-smoothness: %s" % exc)
+    if args.use_default_road_bump_amp is None:
+        args.use_default_road_bump_amp = _cfg["use_default_road_bump_amp"]
     if args.mesh_coarsening is None:
         args.mesh_coarsening = _cfg["mesh_coarsening"]
     try:
@@ -1234,7 +1250,13 @@ def main():
     tdf = os.path.join(out_dir, venue + ".tdf")
     if not os.path.exists(tdf):
         raise SystemExit("refusing to stage track without its terrain file: %s" % tdf)
-    shutil.copy2(tdf, os.path.join(stage, venue_dir + ".tdf"))
+    stage_tdf = os.path.join(stage, venue_dir + ".tdf")
+    if args.use_default_road_bump_amp:
+        shutil.copy2(tdf, stage_tdf)
+    else:
+        with open(tdf, "r", encoding="utf-8", errors="replace") as f:
+            tdf_text = f.read()
+        write(stage_tdf, zero_tdf_road_bump_amp(tdf_text))
 
     aiw = os.path.join(out_dir, venue + ".AIW")
     has_aiw = os.path.exists(aiw)

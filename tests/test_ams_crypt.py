@@ -2871,6 +2871,97 @@ class StandaloneCliTests(unittest.TestCase):
             self.assertIn("PATCH", loaded)
             self.assertIn("PITLANE", loaded)
 
+    def test_use_default_road_bump_amp_config_and_tdf(self):
+        import json
+        import steam_paths
+
+        sample_tdf = (
+            "[TRACKVARS]\n"
+            "RoadDryGrip=1.00\n"
+            "RoadBumpAmp=0.010\n"
+            "RoadBumpLen=13.0\n"
+            "RumbleBumpAmp=0.015\n"
+            "RumbleBumpLen=8.0\n"
+            "[FEEDBACK]\n"
+            "Dry=RoadDryGrip BumpAmp=RoadBumpAmp BumpWavelen=RoadBumpLen\n"
+            "Materials=road\n"
+            "[FEEDBACK]\n"
+            "Dry=RoadDryGrip BumpAmp=RumbleBumpAmp BumpWavelen=RumbleBumpLen\n"
+            "Materials=rmbl\n"
+        )
+        zeroed = finalize_track.zero_tdf_road_bump_amp(sample_tdf)
+        self.assertIn("RoadBumpAmp=0.000\n", zeroed)
+        self.assertIn("RumbleBumpAmp=0.000\n", zeroed)
+        self.assertIn("RoadBumpLen=13.0\n", zeroed)
+        self.assertIn("RumbleBumpLen=8.0\n", zeroed)
+        self.assertIn("BumpAmp=RoadBumpAmp", zeroed)
+        self.assertIn("BumpAmp=RumbleBumpAmp", zeroed)
+
+        with tempfile.TemporaryDirectory() as root:
+            # Default when ini is absent
+            cfg = steam_paths.load_config(root)
+            self.assertTrue(cfg["use_default_road_bump_amp"])
+            self.assertEqual(cfg["use_default_road_bump_amp_source"], "default")
+
+            # Explicit false in ac2ams1.ini
+            ini = os.path.join(root, "ac2ams1.ini")
+            with open(ini, "w", encoding="utf-8") as f:
+                f.write("[track]\nuse_default_road_bump_amp=false\n")
+            cfg = steam_paths.load_config(root)
+            self.assertFalse(cfg["use_default_road_bump_amp"])
+            self.assertEqual(cfg["use_default_road_bump_amp_source"], "ini")
+
+            # Invalid boolean raises ValueError
+            with open(ini, "w", encoding="utf-8") as f:
+                f.write("[track]\nuse_default_road_bump_amp=maybe\n")
+            with self.assertRaises(ValueError):
+                steam_paths.load_config(root)
+
+            # End-to-end finalize_track.main() copied .tdf output
+            venue = "bump_amp_ams"
+            out_dir = os.path.join(root, venue)
+            gmt_dir = os.path.join(out_dir, "gmt")
+            os.makedirs(gmt_dir)
+            rows = []
+            for name in ("xfinish", "xsector1", "xsector2"):
+                fn = name + ".gmt"
+                with open(os.path.join(gmt_dir, fn), "wb") as f:
+                    f.write(b"gmt")
+                rows.append({
+                    "gmt": fn, "mesh": name, "physical": True,
+                    "timing": True, "blend": False, "radius": 1.0,
+                })
+            with open(os.path.join(gmt_dir, "exported.json"), "w") as f:
+                json.dump(rows, f)
+            src_tdf = os.path.join(out_dir, venue + ".tdf")
+            with open(src_tdf, "w", encoding="utf-8") as f:
+                f.write(sample_tdf)
+
+            venue_dir = finalize_track.venue_dir_name(venue)
+            stage_tdf = os.path.join(out_dir, "ams1", venue_dir, venue_dir + ".tdf")
+
+            with mock.patch.object(sys, "argv", ["finalize_track.py", out_dir, "--use-default-road-bump-amp"]), \
+                    mock.patch("ams_crypt.encrypt_assets", return_value=3):
+                finalize_track.main()
+            with open(stage_tdf, encoding="utf-8") as f:
+                tdf_default = f.read()
+            self.assertIn("RoadBumpAmp=0.010", tdf_default)
+            self.assertIn("RumbleBumpAmp=0.015", tdf_default)
+
+            with mock.patch.object(sys, "argv", ["finalize_track.py", out_dir, "--no-use-default-road-bump-amp"]), \
+                    mock.patch("ams_crypt.encrypt_assets", return_value=3):
+                finalize_track.main()
+            with open(stage_tdf, encoding="utf-8") as f:
+                tdf_zero = f.read()
+            self.assertIn("RoadBumpAmp=0.000", tdf_zero)
+            self.assertIn("RumbleBumpAmp=0.000", tdf_zero)
+            self.assertIn("RoadBumpLen=13.0", tdf_zero)
+            self.assertIn("RumbleBumpLen=8.0", tdf_zero)
+            # Source work .tdf stays intact so re-running with true still restores defaults
+            with open(src_tdf, encoding="utf-8") as f:
+                src_after = f.read()
+            self.assertIn("RoadBumpAmp=0.010", src_after)
+
 
 if __name__ == "__main__":
     unittest.main()

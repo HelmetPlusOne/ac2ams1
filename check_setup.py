@@ -135,8 +135,9 @@ def check_blender(rep, blender, dist_hint=None):
 
 def check(track_dir=None, layout=None, blender=None, install=None,
           need_blender=True, texture_scale=None, texture_scale_min_size=None,
-          road_smoothness=None, mesh_coarsening=None,
-          strip_unused_gmt_data=None, track_shadows=None):
+          road_smoothness=None, use_default_road_bump_amp=None,
+          mesh_coarsening=None, strip_unused_gmt_data=None,
+          track_shadows=None):
     """Print one line per check; True when nothing is missing."""
     import steam_paths
     rep = Report()
@@ -176,6 +177,7 @@ def check(track_dir=None, layout=None, blender=None, install=None,
             _fmt("texture_scale", texture_scale),
             _fmt("texture_scale_min_size", texture_scale_min_size),
             smooth_fmt,
+            _fmt("use_default_road_bump_amp", use_default_road_bump_amp),
             coarsen_fmt,
             _fmt("strip_unused_gmt_data", strip_unused_gmt_data),
             _fmt("track_shadows", track_shadows),

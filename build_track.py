@@ -246,6 +246,9 @@ def main():
                     help="minimum max(w, h) (inclusive) to scale textures and destination floor bound (overrides ac2ams1.ini [track] texture_scale_min_size; default 1024)")
     ap.add_argument("--road-smoothness", type=float, default=None,
                     help="road surface smoothing in [0.0, 1.0] mapped uniformly to sigma in [0m, 8m] (0 disables, 0.5 -> 4m default, 1.0 -> 8m max; overrides ac2ams1.ini [track] road_smoothness)")
+    ap.add_argument("--use-default-road-bump-amp",
+                    action=argparse.BooleanOptionalAction, default=None,
+                    help="keep AMS1 default RoadBumpAmp/RumbleBumpAmp from terrain.tdf (default true; false zeroes RoadBumpAmp and RumbleBumpAmp in the copied .tdf; overrides ac2ams1.ini [track] use_default_road_bump_amp)")
     ap.add_argument("--mesh-coarsening", type=float, default=None,
                     help="deterministic Blender mesh coarsening in [0.0, 1.0] (0.0 disables, 1.0 strongest safe coarsening; overrides ac2ams1.ini [track] mesh_coarsening)")
     ap.add_argument("--strip-unused-gmt-data",
@@ -313,6 +316,8 @@ def main():
             steam_paths.road_smoothness_to_sigma(args.road_smoothness)
         except ValueError as exc:
             raise SystemExit("--road-smoothness: %s" % exc)
+    if args.use_default_road_bump_amp is None:
+        args.use_default_road_bump_amp = config["use_default_road_bump_amp"]
     if args.mesh_coarsening is None:
         args.mesh_coarsening = config["mesh_coarsening"]
     else:
@@ -365,6 +370,7 @@ def main():
                              texture_scale=args.texture_scale,
                              texture_scale_min_size=args.texture_scale_min_size,
                              road_smoothness=args.road_smoothness,
+                             use_default_road_bump_amp=args.use_default_road_bump_amp,
                              mesh_coarsening=args.mesh_coarsening,
                              strip_unused_gmt_data=args.strip_unused_gmt_data,
                              track_shadows=args.track_shadows):
@@ -435,6 +441,9 @@ def main():
     cmd = stage_cmd("finalize_track.py", out, "--hour", args.hour,
                     "--ambient", args.scene_ambient,
                     "--road-smoothness", repr(args.road_smoothness),
+                    ("--use-default-road-bump-amp"
+                     if args.use_default_road_bump_amp
+                     else "--no-use-default-road-bump-amp"),
                     "--mesh-coarsening", repr(args.mesh_coarsening),
                     ("--strip-unused-gmt-data"
                      if args.strip_unused_gmt_data
