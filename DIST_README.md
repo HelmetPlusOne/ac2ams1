@@ -10,6 +10,7 @@ Converted tracks are automatically installed into the `out\` folder next to `ac2
 
 ### TBD
 
+- **CSP `[Material_PBR]` & `extension/` stub textures**: Parses `[Material_PBR]` (`TextureAlbedo`/`TextureNormal`/`TextureSpecular`) and shorthand `RESOURCE_n = txSlot, file` bindings in `ext_config.ini`, replacing tiny embedded KN5 placeholder stubs (e.g. 4×4 grey DDS on `rsr_scotkart_remaster`) in-place from `extension/`.
 - **Optional road/kerb procedural bump disable (`use_default_road_bump_amp`)**: Added `[track] use_default_road_bump_amp` (`true` default) in `ac2ams1.ini` and CLI; setting it to `false` zeroes `RoadBumpAmp` and `RumbleBumpAmp` in the copied `.tdf` file for smoother roads.
 - **AIW path, corridor, start-grid & pitlane rewrite**: Rewrote AIW generation with right-hand `wp_perp`/`wp_normal`, strict corridors, C2 minimum-curvature racing lines, non-crossing `wp_multipathlat` start lanes, side-road spike filtering, 3D wall raycasting, duplicate `surfaces.ini` handling, scaled `FuelUse`, and clean staggered pit lanes.
 - **Double-sided foliage/billboard mesh fix**: Clones shared vertices on opposite-winding duplicate faces before Blender import so double-sided `ksTree`/grass cards keep both sides instead of back-face culling diagonally (e.g. `90sgdsp_imosenotaki`).
