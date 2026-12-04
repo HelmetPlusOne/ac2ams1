@@ -73,29 +73,32 @@ def crypt_info(path):
     return value ^ key, key
 
 
-def _run_encryptor(executable, batch):
+def _run_encryptor(executable, batch, cwd=None):
     command = [executable, "-e", "-k", str(AMS_KEY), "-s",
                hex(AMS_SIGNATURE)] + batch
-    result = subprocess.run(command, capture_output=True, text=True)
+    result = subprocess.run(command, cwd=cwd, capture_output=True, text=True)
     if result.returncode:
         output = (result.stdout or "") + (result.stderr or "")
         raise RuntimeError("rfactorcrypt failed:\n%s" % output[-2000:])
 
 
-def _encrypt_with_executable(files, executable):
-    prefix = [executable, "-e", "-k", str(AMS_KEY), "-s", hex(AMS_SIGNATURE)]
+def _encrypt_with_executable(files, executable, root=None):
+    exe = os.path.abspath(executable) if (os.path.sep in executable or "/" in executable) else executable
+    prefix = [exe, "-e", "-k", str(AMS_KEY), "-s", hex(AMS_SIGNATURE)]
+    cwd = os.path.abspath(root) if root else None
     batch = []
     length = sum(len(arg) + 1 for arg in prefix)
     for path in files:
-        extra = len(path) + 1
+        arg = os.path.relpath(path, cwd) if cwd else path
+        extra = len(arg) + 1
         if batch and length + extra > MAX_COMMAND_CHARS:
-            _run_encryptor(executable, batch)
+            _run_encryptor(exe, batch, cwd=cwd)
             batch = []
             length = sum(len(arg) + 1 for arg in prefix)
-        batch.append(path)
+        batch.append(arg)
         length += extra
     if batch:
-        _run_encryptor(executable, batch)
+        _run_encryptor(exe, batch, cwd=cwd)
 
 
 def encrypt_assets(root, mesh_coarsening=0.0, collidable_gmts=None,
@@ -158,7 +161,7 @@ def encrypt_assets(root, mesh_coarsening=0.0, collidable_gmts=None,
             if executable is None:
                 raise RuntimeError(
                     "AMS1 encryption requires rfactortools or its rfactorcrypt executable")
-            _encrypt_with_executable(to_encrypt, executable)
+            _encrypt_with_executable(to_encrypt, executable, root=root)
         else:
             for path in to_encrypt:
                 tools.encrypt_file(path, path, AMS_KEY, AMS_SIGNATURE)

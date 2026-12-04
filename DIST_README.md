@@ -10,6 +10,7 @@ Converted tracks are automatically installed into the `out\` folder next to `ac2
 
 ### 4 Dec 2026
 
+- **Non-ASCII mesh/GMT filename fix**: Restricted Blender GMT sanitization and staged GMT/venue/instance names to pure ASCII (and invoked `rfactorcrypt.exe` with relative paths), fixing step 7 encryption crashes on accented AC node names (e.g. `señal` in `grand_valley_speedway_LL`).
 - **Narrow-track AIW mode & multi-level pit/gate fixes (`aiw_narrow_mode`)**: Added `[track] aiw_narrow_mode` (`auto`/`on`/`off`) for tight kart/rally tracks (finer spacing, center-biased racing line, scaled `LaneSpacing`/launch hold, curvature speed profile); uses AC `pit_lane.ai` with 3D elevation-aware pit matching and clamps `xpitin`/`xpitout`/`xsector` width and height against adjacent lanes and overhead decks.
 - **CSP `[Material_PBR]` & `extension/` stub textures**: Parses `[Material_PBR]` (`TextureAlbedo`/`TextureNormal`/`TextureSpecular`) and shorthand `RESOURCE_n = txSlot, file` bindings in `ext_config.ini`, replacing tiny embedded KN5 placeholder stubs (e.g. 4×4 grey DDS on `rsr_scotkart_remaster`) in-place from `extension/`.
 - **Optional road/kerb procedural bump disable (`use_default_road_bump_amp`)**: Added `[track] use_default_road_bump_amp` (`true` default) in `ac2ams1.ini` and CLI; setting it to `false` zeroes `RoadBumpAmp` and `RumbleBumpAmp` in the copied `.tdf` file for smoother roads.

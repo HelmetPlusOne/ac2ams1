@@ -340,12 +340,17 @@ class AmsCryptTests(unittest.TestCase):
                 self.assertEqual(got_pos, vert_specs[oi][0])
 
     def test_encrypts_with_standalone_tool_when_package_is_unavailable(self):
-        def run(command, **_kwargs):
+        seen_cwd = []
+
+        def run(command, **kwargs):
+            cwd = kwargs.get("cwd")
+            seen_cwd.append(cwd)
             for path in command[6:]:
-                with open(path, "rb") as f:
+                full = os.path.join(cwd, path) if cwd else path
+                with open(full, "rb") as f:
                     body = f.read()
                 header = struct.pack("<QQ", ams_crypt.AMS_SIGNATURE ^ 1, 1)
-                with open(path, "wb") as f:
+                with open(full, "wb") as f:
                     f.write(header + body)
             return types.SimpleNamespace(returncode=0, stdout="", stderr="")
 
@@ -360,6 +365,7 @@ class AmsCryptTests(unittest.TestCase):
                     mock.patch.object(ams_crypt.subprocess, "run", side_effect=run):
                 self.assertEqual(ams_crypt.encrypt_assets(root), 1)
 
+            self.assertEqual(seen_cwd, [os.path.abspath(root)])
             self.assertEqual(ams_crypt.crypt_info(path),
                              (ams_crypt.AMS_SIGNATURE, ams_crypt.AMS_KEY))
 
@@ -3372,6 +3378,80 @@ class StandaloneCliTests(unittest.TestCase):
                 self.assertLess(max(ys), 2.8)
                 # Must stay clear of ground-floor main track at x=0 (half_w=2.5)
                 self.assertGreater(min(xs), 2.5)
+
+    def test_non_ascii_gmt_names_are_sanitized_for_blender_and_finalize(self):
+        import json
+
+        # 1. blender_stage.sanitize must strip non-ASCII letters (like 'ñ' and mojibake)
+        bs_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "blender_stage.py",
+        )
+        with open(bs_path, encoding="utf-8") as f:
+            src = f.read()
+        ns = {}
+        start = src.index("def sanitize(")
+        end = src.index("\n\n", start)
+        exec(src[start:end], ns)
+        self.assertEqual(ns["sanitize"]("mini_poste_señal"), "mini_poste_se_al")
+        self.assertEqual(ns["sanitize"]("mini_poste_se\uffc3\uffb1al"), "mini_poste_se__al")
+        self.assertTrue(ns["sanitize"]("señales_de_curva").isascii())
+
+        # 2. finalize_track sanitizes non-ASCII GMT names during staging (e.g. --skip-geometry
+        #    over an already-exported work dir), deduplicating collisions and updating SCN.
+        with tempfile.TemporaryDirectory() as root:
+            venue = "españa_test"
+            out_dir = os.path.join(root, venue)
+            gmt_dir = os.path.join(out_dir, "gmt")
+            os.makedirs(gmt_dir)
+            with open(os.path.join(out_dir, venue + ".tdf"), "w", encoding="utf-8") as f:
+                f.write("[FEEDBACK]\nDry=1.000\n")
+
+            bad_gmt = "mini_poste_se\uffc3\uffb1al.gmt"
+            collide_gmt = "mini_poste_se__al.gmt"
+            rows = []
+            for fn, timing in (
+                ("xfinish.gmt", True),
+                ("xsector1.gmt", True),
+                ("xsector2.gmt", True),
+                (collide_gmt, False),
+                (bad_gmt, False),
+            ):
+                with open(os.path.join(gmt_dir, fn), "wb") as f:
+                    f.write(_make_rf2_gmt(os.path.splitext(fn)[0]))
+                rows.append({
+                    "gmt": fn, "mesh": os.path.splitext(fn)[0],
+                    "physical": timing, "timing": timing,
+                    "blend": False, "radius": 1.0,
+                })
+            with open(os.path.join(gmt_dir, "exported.json"), "w", encoding="utf-8") as f:
+                json.dump(rows, f)
+
+            seen_paths = []
+
+            def fake_encrypt(stage, **_kwargs):
+                for folder, _, names in os.walk(stage):
+                    for n in names:
+                        if n.lower().endswith((".gmt", ".dds")):
+                            self.assertTrue(n.isascii(), "non-ASCII staged asset: %r" % n)
+                            seen_paths.append(n)
+                return len(seen_paths)
+
+            with mock.patch.object(sys, "argv", ["finalize_track.py", out_dir, "--road-smoothness", "0"]), \
+                    mock.patch("ams_crypt.encrypt_assets", side_effect=fake_encrypt):
+                finalize_track.main()
+
+            vdir = finalize_track.venue_dir_name(venue)
+            lid = finalize_track.layout_identifier(venue)
+            self.assertTrue(vdir.isascii())
+            self.assertTrue(lid.isascii())
+            self.assertIn("mini_poste_se__al.gmt", seen_paths)
+            self.assertIn("mini_poste_se__al_2.gmt", seen_paths)
+            scn_path = os.path.join(out_dir, "ams1", vdir, lid, lid + ".scn")
+            with open(scn_path, encoding="utf-8") as f:
+                scn = f.read()
+            self.assertIn("MeshFile=mini_poste_se__al_2.gmt", scn)
+            self.assertNotIn("\uffc3", scn)
 
 
 if __name__ == "__main__":

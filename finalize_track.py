@@ -148,9 +148,16 @@ MAX_VENUE_DIR_LENGTH = 32
 MAX_INSTANCE_NAME_LENGTH = 31
 
 
+def _is_safe_ascii_gmt(name):
+    """Return True when a GMT filename is pure ASCII and safe for rfactorcrypt/AMS1."""
+    return bool(name) and name.isascii() and all(
+        c.isalnum() or c in "_.-" for c in name
+    )
+
+
 def venue_dir_name(venue):
     """Keep AMS1 Locations/<dir> folder names short enough for gMotor 2.0 path buffers."""
-    clean = re.sub(r"\s+", "_", (venue or "").strip()) or "track"
+    clean = re.sub(r"[^A-Za-z0-9_.-]+", "_", (venue or "").strip()) or "track"
     if len(clean) <= MAX_VENUE_DIR_LENGTH:
         return clean
     suffix = hashlib.sha1(clean.casefold().encode("utf-8")).hexdigest()[:8]
@@ -160,6 +167,7 @@ def venue_dir_name(venue):
 
 def instance_identifier(name, used=None):
     """Keep SCN Instance= names within AMS1's 31-char limit (+ NUL = 32 bytes)."""
+    name = re.sub(r"[^A-Za-z0-9_.-]", "_", name) or "inst"
     if len(name) <= MAX_INSTANCE_NAME_LENGTH and (
         used is None or name.casefold() not in used
     ):
@@ -182,8 +190,9 @@ def instance_identifier(name, used=None):
 
 def layout_identifier(venue):
     """Keep generated AMS filenames below the measured 23-character SCN limit."""
-    if len(venue) <= MAX_LAYOUT_ID_LENGTH:
-        return venue
+    clean = re.sub(r"[^A-Za-z0-9_.-]+", "_", (venue or "").strip()) or "track"
+    if len(clean) <= MAX_LAYOUT_ID_LENGTH:
+        return clean
     prefix = re.sub(r"[^A-Za-z0-9]", "", venue)[:7].lower() or "track"
     suffix = hashlib.sha1(venue.casefold().encode("utf-8")).hexdigest()[:8]
     return "%s_%s" % (prefix, suffix)
@@ -1265,21 +1274,28 @@ def main():
     exported.sort(key=lambda r: (bool(r.get("blend")), -float(r.get("radius", 0.0))))
 
     # Prevent AC meshes named skyboxi/xpitin/xpitout from colliding with AMS1's
-    # required helper GMTs staged by stage_skybox() / stage_pit_gates().
+    # required helper GMTs staged by stage_skybox() / stage_pit_gates(), and
+    # sanitize any non-ASCII GMT filenames (e.g. from older exports or accented
+    # AC node names like 'señal') that break rfactorcrypt.exe's ANSI argv.
     existing_gmts = {r["gmt"].lower() for r in exported}
     gmt_rename_map = {}
     staged_to_src = {}
     for row in exported:
         src_name = row["gmt"]
         src_low = src_name.lower()
-        if src_low in RESERVED_HELPER_GMTS and not row.get("timing"):
+        is_reserved = src_low in RESERVED_HELPER_GMTS and not row.get("timing")
+        if is_reserved or not _is_safe_ascii_gmt(src_name):
             dst = gmt_rename_map.get(src_low)
             if dst is None:
                 base, ext = os.path.splitext(src_name)
-                cand = "track_" + base + ext
+                clean_base = re.sub(r"[^A-Za-z0-9_.-]", "_", base) or "mesh"
+                clean_ext = ext if _is_safe_ascii_gmt(ext) else ".gmt"
+                prefix = "track_" if is_reserved else ""
+                cand = prefix + clean_base + clean_ext
                 idx = 2
-                while cand.lower() in existing_gmts or cand.lower() in RESERVED_HELPER_GMTS:
-                    cand = "track_%s_%d%s" % (base, idx, ext)
+                while (cand.lower() in existing_gmts
+                       or cand.lower() in RESERVED_HELPER_GMTS):
+                    cand = "%s%s_%d%s" % (prefix, clean_base, idx, clean_ext)
                     idx += 1
                 dst = cand
                 gmt_rename_map[src_low] = dst
@@ -1387,6 +1403,8 @@ def main():
             continue
         dst_name = gmt_rename_map.get(f.lower(), f)
         if dst_name.lower() in RESERVED_HELPER_GMTS:
+            continue
+        if not _is_safe_ascii_gmt(dst_name) and dst_name.lower() not in wanted:
             continue
         if args.minimal and dst_name.lower() not in wanted:
             continue
