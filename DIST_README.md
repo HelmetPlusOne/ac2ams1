@@ -10,6 +10,7 @@ Converted tracks are automatically installed into the `out\` folder next to `ac2
 
 ### TBD
 
+- **Uniform-alpha road specular map fix**: Preserves uniform non-zero `txDiffuse` alpha on specular and sibling `under_rubber` road strips as compact `4x4` `*_spec.dds` maps instead of falling back to black `_flat_spec.dds`, fixing dark matte tarmac stripes on finish and pit-exit road sections (e.g. `melbourne_1998`).
 - **Off-track Safety Car `[AUX]`, wall-aware pit bays & grid order**: Always parks the Safety Car `[AUX]` clear of the main track and pit boxes, detects wall-accessible off-track pit bays when `AC_PIT_*` sit on the starting straight (never jumping pit lanes across barrier walls), and reverses backwards-numbered `AC_START_*` grids (e.g. `nowon_jump_indoor_kart`).
 
 ### 4 Dec 2026
