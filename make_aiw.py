@@ -695,8 +695,17 @@ def ams1_right_xz(fx, fz):
     return (fz / fl, -fx / fl)
 
 
-def probe_road_edge(road_probe, x, y, z, dx, dz, step=0.15, max_dist=18.0):
-    """Walk outward along (dx, dz) staying on paved road, tracking local elevation."""
+def probe_road_edge(road_probe, x, y, z, dx, dz, step=0.15, max_dist=18.0,
+                    wall_probe=None):
+    """Walk outward along (dx, dz) staying on paved road, tracking local elevation.
+
+    When ``wall_probe`` is provided, stops at the nearest solid wall so indoor
+    or street circuits whose continuous road floor passes underneath tire
+    barriers never measure into adjacent lanes.
+    """
+    if wall_probe is not None:
+        wall_d = wall_probe.raycast(x, y, z, dx, dz, max_dist=max_dist)
+        max_dist = min(max_dist, wall_d)
     cur_y = y
     last_ok = 0.0
     for s in range(1, int(max_dist / step) + 1):
@@ -783,8 +792,22 @@ def _rolling_median(arr, half_w=SIDE_ROAD_MEDIAN_HALF, closed=True):
     return out
 
 
-def _taubin_smooth_xz(pts, road_probe, closed=True, passes=5, lam=0.45, mu=-0.47):
-    """Zero-shrinkage Taubin smoothing in XZ keeping points on paved road."""
+def _wall_crosses_move(wall_probe, x0, y0, z0, x1, z1, min_clear=0.25):
+    """Return True if a solid wall crosses (x0,z0)->(x1,z1) or sits within min_clear past (x1,z1)."""
+    if wall_probe is None:
+        return False
+    dx, dz = x1 - x0, z1 - z0
+    dist = math.hypot(dx, dz)
+    if dist < 1e-3:
+        return False
+    limit = dist + min_clear
+    hit = wall_probe.raycast(x0, y0, z0, dx / dist, dz / dist, max_dist=limit)
+    return hit < limit
+
+
+def _taubin_smooth_xz(pts, road_probe, closed=True, passes=5, lam=0.45, mu=-0.47,
+                      wall_probe=None):
+    """Zero-shrinkage Taubin smoothing in XZ keeping points on paved road and clear of walls."""
     n = len(pts)
     if n < 3:
         return list(pts)
@@ -795,14 +818,24 @@ def _taubin_smooth_xz(pts, road_probe, closed=True, passes=5, lam=0.45, mu=-0.47
         for w in (lam, mu):
             nxt = list(cur)
             for i in range(i_start, i_end):
-                ax, _, az = cur[(i - 1) % n]
+                ax, ay, az = cur[(i - 1) % n]
                 bx, by, bz = cur[i]
-                cx, _, cz = cur[(i + 1) % n]
+                cx, cy, cz = cur[(i + 1) % n]
                 sx = bx + w * (0.5 * (ax + cx) - bx)
                 sz = bz + w * (0.5 * (az + cz) - bz)
                 sy = road_probe.nearest(sx, by, sz, max_dy=1.2)
-                if sy is not None:
-                    nxt[i] = (sx, sy, sz)
+                if sy is None:
+                    continue
+                if wall_probe is not None:
+                    if _wall_crosses_move(wall_probe, bx, by, bz, sx, sz, min_clear=0.25):
+                        continue
+                    if (_wall_crosses_move(wall_probe, ax, ay, az, sx, sz, min_clear=0.0)
+                            and not _wall_crosses_move(wall_probe, ax, ay, az, bx, bz, min_clear=0.0)):
+                        continue
+                    if (_wall_crosses_move(wall_probe, sx, sy, sz, cx, cz, min_clear=0.0)
+                            and not _wall_crosses_move(wall_probe, bx, by, bz, cx, cz, min_clear=0.0)):
+                        continue
+                nxt[i] = (sx, sy, sz)
             cur = nxt
     return cur
 
@@ -964,7 +997,8 @@ def compute_corner_speed_mult(drive_pts, coll_l, coll_r, dry_lat, closed=True):
     return mults
 
 
-def analyze_track_narrowness(guide_pts, road_probe, all_road_probe=None):
+def analyze_track_narrowness(guide_pts, road_probe, all_road_probe=None,
+                             wall_probe=None):
     """Measure track width and tightest corner angle at nominal 4.5 m spacing.
 
     Used by ``aiw_narrow_mode=auto`` to identify narrow or tight-hairpin tracks
@@ -1001,15 +1035,15 @@ def analyze_track_narrowness(guide_pts, road_probe, all_road_probe=None):
             y0 = fallback_probe.nearest(p[0], p[1], p[2], max_dy=2.5)
         if y0 is None:
             y0 = p[1]
-        dR = probe_road_edge(road_probe, p[0], y0, p[2], rx, rz)
-        dL = probe_road_edge(road_probe, p[0], y0, p[2], -rx, -rz)
+        dR = probe_road_edge(road_probe, p[0], y0, p[2], rx, rz, wall_probe=wall_probe)
+        dL = probe_road_edge(road_probe, p[0], y0, p[2], -rx, -rz, wall_probe=wall_probe)
         if fallback_probe is not None:
             if dR < 2.2:
-                aR = probe_road_edge(fallback_probe, p[0], y0, p[2], rx, rz)
+                aR = probe_road_edge(fallback_probe, p[0], y0, p[2], rx, rz, wall_probe=wall_probe)
                 if aR > dR + 0.5:
                     dR = aR
             if dL < 2.2:
-                aL = probe_road_edge(fallback_probe, p[0], y0, p[2], -rx, -rz)
+                aL = probe_road_edge(fallback_probe, p[0], y0, p[2], -rx, -rz, wall_probe=wall_probe)
                 if aL > dL + 0.5:
                     dL = aL
         if dL + dR >= 0.5:
@@ -1128,15 +1162,15 @@ def build_track_waypoints(guide_pts, road_probe, solid_probe, wall_probe,
     )
 
     def _measure_road_edges(px, py, pz, rx, rz):
-        dR = probe_road_edge(road_probe, px, py, pz, rx, rz)
-        dL = probe_road_edge(road_probe, px, py, pz, -rx, -rz)
+        dR = probe_road_edge(road_probe, px, py, pz, rx, rz, wall_probe=wall_probe)
+        dL = probe_road_edge(road_probe, px, py, pz, -rx, -rz, wall_probe=wall_probe)
         if fallback_probe is not None:
             if dR < 2.2:
-                aR = probe_road_edge(fallback_probe, px, py, pz, rx, rz)
+                aR = probe_road_edge(fallback_probe, px, py, pz, rx, rz, wall_probe=wall_probe)
                 if aR > dR + 0.5:
                     dR = aR
             if dL < 2.2:
-                aL = probe_road_edge(fallback_probe, px, py, pz, -rx, -rz)
+                aL = probe_road_edge(fallback_probe, px, py, pz, -rx, -rz, wall_probe=wall_probe)
                 if aL > dL + 0.5:
                     dL = aL
         return dL, dR
@@ -1156,8 +1190,8 @@ def build_track_waypoints(guide_pts, road_probe, solid_probe, wall_probe,
             if ny is None:
                 break
             rx, rz = ams1_right_xz(fx, fz)
-            dR = probe_road_edge(road_probe, nx, ny, nz, rx, rz)
-            dL = probe_road_edge(road_probe, nx, ny, nz, -rx, -rz)
+            dR = probe_road_edge(road_probe, nx, ny, nz, rx, rz, wall_probe=wall_probe)
+            dL = probe_road_edge(road_probe, nx, ny, nz, -rx, -rz, wall_probe=wall_probe)
             if dL + dR < 2.4:
                 break
             shift = 0.5 * (dR - dL)
@@ -1208,17 +1242,19 @@ def build_track_waypoints(guide_pts, road_probe, solid_probe, wall_probe,
                 shift = 0.5 * (eff_R - eff_L)
                 cx, cz = p[0] + rx * shift, p[2] + rz * shift
                 cy = road_probe.nearest(cx, raw_y[i], cz, max_dy=1.5)
-                if cy is not None:
+                if cy is not None and not _wall_crosses_move(
+                        wall_probe, p[0], raw_y[i], p[2], cx, cz, min_clear=0.25):
                     centered.append((cx, cy, cz))
                     continue
             centered.append((p[0], raw_y[i], p[2]))
         if narrow:
             center = _taubin_smooth_xz(centered, road_probe, closed=closed,
                                        passes=(4 if pass_i == 0 else 2),
-                                       lam=0.40, mu=-0.41)
+                                       lam=0.40, mu=-0.41, wall_probe=wall_probe)
         else:
             center = _taubin_smooth_xz(centered, road_probe, closed=closed,
-                                       passes=(6 if pass_i == 0 else 3))
+                                       passes=(6 if pass_i == 0 else 3),
+                                       wall_probe=wall_probe)
 
     center, stage_len = resample_polyline(center, spacing=spacing, closed=closed)
     m = len(center)
@@ -1253,12 +1289,14 @@ def build_track_waypoints(guide_pts, road_probe, solid_probe, wall_probe,
                 rx, rz = rec_r[i]
                 cx, cz = p[0] + rx * shift, p[2] + rz * shift
                 cy = road_probe.nearest(cx, p[1], cz, max_dy=1.2)
-                if cy is not None:
+                if cy is not None and not _wall_crosses_move(
+                        wall_probe, p[0], p[1], p[2], cx, cz, min_clear=0.25):
                     recentered.append((cx, cy, cz))
                     continue
             recentered.append(p)
         center = _taubin_smooth_xz(recentered, road_probe, closed=closed,
-                                   passes=2, lam=0.35, mu=-0.36)
+                                   passes=2, lam=0.35, mu=-0.36,
+                                   wall_probe=wall_probe)
         center, stage_len = resample_polyline(center, spacing=spacing, closed=closed)
         m = len(center)
         center = [(x, road_probe.nearest(x, y, z, max_dy=1.5) or y, z) for x, y, z in center]
@@ -3005,7 +3043,10 @@ def build(track_dir, out_path, layout, narrow_mode=DEFAULT_NARROW_MODE):
         raise ValueError("narrow_mode must be one of %s, got %r"
                          % (", ".join(VALID_NARROW_MODES), narrow_mode))
     narrow_info = (
-        analyze_track_narrowness(guide_pts, road_probe, all_road_probe=pit_road_probe)
+        analyze_track_narrowness(
+            guide_pts, road_probe, all_road_probe=pit_road_probe,
+            wall_probe=wall_probe,
+        )
         if narrow_mode != "off" else None
     )
     narrow_active = (

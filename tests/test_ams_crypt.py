@@ -3610,6 +3610,75 @@ class StandaloneCliTests(unittest.TestCase):
                 self.assertEqual(got_var, "ROAD271_spec.dds")
                 self.assertEqual(written["ROAD271_spec"][0], (16, 16, 3))
 
+    def test_wall_clamped_road_edge_keeps_indoor_lanes_separate(self):
+        import math
+        import make_aiw
+
+        class _IndoorFloor:
+            # Continuous warehouse floor spanning all parallel lanes (-25..25 x -15..15)
+            def nearest(self, x, y, z, max_dy=1.5):
+                return 0.0 if (-25.0 <= x <= 25.0 and -15.0 <= z <= 15.0) else None
+
+            def below(self, x, y, z, reach=1.5):
+                return self.nearest(x, y, z, max_dy=reach)
+
+        class _IndoorWalls:
+            # Outer rectangle at x=+-20, z=+-6 and central divider wall at z=0 for -14 <= x <= 14
+            def raycast(self, ox, oy, oz, dx, dz, max_dist=20.0, **kw):
+                best = float(max_dist)
+                # Horizontal walls at z = -6, 0 (for |x| <= 14), +6
+                for wz, xlo, xhi in ((-6.0, -20.0, 20.0), (6.0, -20.0, 20.0), (0.0, -14.0, 14.0)):
+                    if abs(dz) > 1e-8:
+                        t = (wz - oz) / dz
+                        if 0.05 < t < best:
+                            hx = ox + dx * t
+                            if xlo <= hx <= xhi:
+                                best = t
+                # Vertical walls at x = -20, +20
+                for wx in (-20.0, 20.0):
+                    if abs(dx) > 1e-8:
+                        t = (wx - ox) / dx
+                        if 0.05 < t < best:
+                            hz = oz + dz * t
+                            if -6.0 <= hz <= 6.0:
+                                best = t
+                return best
+
+        # Oval racing line around the central divider: bottom straight z=-3 (+X),
+        # right hairpin around x=+17, top straight z=+3 (-X), left hairpin around x=-17
+        guide = []
+        for i in range(15):
+            guide.append((-14.0 + i * 2.0, 0.0, -3.0))
+        for k in range(1, 8):
+            a = -math.pi / 2.0 + math.pi * k / 8.0
+            guide.append((14.0 + 3.0 * math.cos(a), 0.0, 3.0 * math.sin(a)))
+        for i in range(15):
+            guide.append((14.0 - i * 2.0, 0.0, 3.0))
+        for k in range(1, 8):
+            a = math.pi / 2.0 + math.pi * k / 8.0
+            guide.append((-14.0 + 3.0 * math.cos(a), 0.0, 3.0 * math.sin(a)))
+
+        floor = _IndoorFloor()
+        walls = _IndoorWalls()
+
+        ni = make_aiw.analyze_track_narrowness(guide, floor, wall_probe=walls)
+        self.assertTrue(ni["is_narrow"])
+        self.assertLess(ni["med_width"], 7.5)
+        self.assertGreater(ni["med_width"], 5.0)
+
+        wps, wp_meta, length, is_open, _gw = make_aiw.build_track_waypoints(
+            guide, floor, floor, walls, spacing=ni["spacing"], narrow=True,
+        )
+        self.assertFalse(is_open)
+        self.assertGreater(length, 65.0)
+        # Bottom straight stays near z=-3, top straight stays near z=+3, zero wall crossings
+        for i in range(len(wps)):
+            a = wps[i]
+            b = wps[(i + 1) % len(wps)]
+            self.assertFalse(make_aiw._wall_crosses_move(walls, a[0], a[1], a[2], b[0], b[2], min_clear=0.0))
+            if -10.0 <= a[0] <= 10.0:
+                self.assertGreater(abs(a[2]), 1.8)
+
 
 if __name__ == "__main__":
     unittest.main()
