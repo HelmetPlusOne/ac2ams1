@@ -3453,6 +3453,78 @@ class StandaloneCliTests(unittest.TestCase):
             self.assertIn("MeshFile=mini_poste_se__al_2.gmt", scn)
             self.assertNotIn("\uffc3", scn)
 
+    def test_offtrack_aux_safety_car_backwards_grid_and_wall_aware_pit_bay(self):
+        import math
+        import make_aiw
+
+        # Straight-ish closed loop along -X at Z=14 (wp 0..19) returning at Z=-14 (wp 20..39)
+        wps = []
+        for i in range(20):
+            wps.append((10.0 - i * 1.5, 0.0, 14.0, 2.0))
+        for i in range(20):
+            wps.append((-18.5 + i * 1.5, 0.0, -14.0, 2.0))
+
+        # 1. Backwards AC_START grid (AC_START_0 behind AC_START_5 in -X travel) gets reversed
+        backwards = [((8.0 - i * 2.0, 0.0, 14.0), -math.pi / 2.0, "AC_START_%d" % i) for i in range(6)]
+        fixed = make_aiw.normalize_start_grid_order(backwards, wps)
+        self.assertLess(fixed[0][0][0], fixed[-1][0][0])
+        # Already-correct grid stays unchanged
+        self.assertEqual(make_aiw.normalize_start_grid_order(fixed, wps), fixed)
+
+        # 2. On-track AC_PIT_* on a closed circuit with a barrier wall at Z=16 having
+        #    a doorway at X in [-10.5, -7.5] leading into an off-track pit bay at Z in [16.5, 24]
+        class _BayGround:
+            def on_road(self, x, z):
+                return (-20.0 <= x <= 12.0 and 12.0 <= z <= 15.8) or (-11.0 <= x <= 9.0 and 16.0 <= z <= 23.8)
+            def height(self, x, z, ref=0.0):
+                return ref
+
+        class _BayWall:
+            def raycast(self, x, y, z, dx, dz, max_dist=20.0):
+                d = 0.0
+                while d <= max_dist:
+                    px, pz = x + dx * d, z + dz * d
+                    # Barrier wall at Z=15.9 except doorway X in [-10.5, -7.5]
+                    if 15.8 <= pz <= 16.0 and not (-10.5 <= px <= -7.5):
+                        return max(0.0, d)
+                    # Back wall of pit bay at Z=24.0, side walls at X=-11.5 / +10.0
+                    if pz >= 24.0 or (pz > 16.0 and (px <= -11.5 or px >= 10.0)):
+                        return max(0.0, d)
+                    d += 0.25
+                return max_dist
+
+        on_track_pits = [((8.0 - i * 2.0, 0.0, 14.0), -math.pi / 2.0, "AC_PIT_%d" % i) for i in range(6)]
+        pl = make_aiw.pitlane_from_ac(
+            on_track_pits, wps, _BayGround(), wall_probe=_BayWall(), is_open=False,
+        )
+        self.assertIsNotNone(pl)
+        self.assertTrue(pl.get("from_bay"))
+        # Pit boxes and garages must sit inside the off-track bay (Z >= 17.5), NOT on the main track
+        for bx, _by, bz, _byaw in pl["boxes"]:
+            self.assertGreaterEqual(bz, 17.5)
+            self.assertLessEqual(bz, 23.0)
+        # Entry/exit must NOT be at wp 0/1 finish
+        self.assertNotIn(pl["entry"], (0, 1))
+
+        # 3. pick_aux_spot keeps the Safety Car strictly clear of main wps, pit boxes, and pit lane
+        class _ArenaProbe:
+            def below(self, x, y, z, reach=5.0):
+                return 0.0 if (-25.0 <= x <= 25.0 and -25.0 <= z <= 25.0) else None
+
+        ax, ay, az, _ayaw = make_aiw.pick_aux_spot(wps, fixed, pl["boxes"], pl, _ArenaProbe())
+        min_d_main = min(math.hypot(ax - wx, az - wz) for wx, _wy, wz, _wh in wps)
+        min_d_box = min(math.hypot(ax - bx, az - bz) for bx, _by, bz, _ in pl["boxes"])
+        self.assertGreaterEqual(min_d_main, 6.9)
+        self.assertGreaterEqual(min_d_box, 4.4)
+
+        # Floating track fallback (probe returns None outside track) still parks off-track
+        class _VoidProbe:
+            def below(self, x, y, z, reach=5.0):
+                return None
+
+        fx, _fy, fz, _ = make_aiw.pick_aux_spot(wps, fixed, pl["boxes"], pl, _VoidProbe())
+        self.assertGreater(min(math.hypot(fx - wx, fz - wz) for wx, _wy, wz, _wh in wps), 20.0)
+
 
 if __name__ == "__main__":
     unittest.main()

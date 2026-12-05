@@ -8,6 +8,10 @@ Converted tracks are automatically installed into the `out\` folder next to `ac2
 
 ## Changelog
 
+### TBD
+
+- **Off-track Safety Car `[AUX]`, wall-aware pit bays & grid order**: Always parks the Safety Car `[AUX]` clear of the main track and pit boxes, detects wall-accessible off-track pit bays when `AC_PIT_*` sit on the starting straight (never jumping pit lanes across barrier walls), and reverses backwards-numbered `AC_START_*` grids (e.g. `nowon_jump_indoor_kart`).
+
 ### 4 Dec 2026
 
 - **Non-ASCII mesh/GMT filename fix**: Restricted Blender GMT sanitization and staged GMT/venue/instance names to pure ASCII (and invoked `rfactorcrypt.exe` with relative paths), fixing step 7 encryption crashes on accented AC node names (e.g. `señal` in `grand_valley_speedway_LL`).
