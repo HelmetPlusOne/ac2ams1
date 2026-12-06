@@ -8,7 +8,7 @@ Converted tracks are automatically installed into the `out\` folder next to `ac2
 
 ## Changelog
 
-### TBD
+### 6 Dec 2026
 
 - **Tolerant INI & camera float parsing + unmatched road floor fallback**: Strips stray non-key divider lines (e.g. `-----` in `Cameras.ini`), parses C-style leading float prefixes and skips malformed camera entries in `make_cam.py` (e.g. `-10.5DZ104` on `primo_karting`), and falls back to unmatched physical non-wall meshes (e.g. `1FLOOR0`) as paved road in `make_aiw.py` when no mesh matches a paved `surfaces.ini` key (e.g. `lutech_karting`).
 - **WebP & TIFF embedded texture support**: Maps embedded `.webp` and `.tif`/`.tiff` AC textures to `.dds` and detects their headers in `fix_textures.py` so `texconv.exe` converts them to mipmapped DX9 `.dds` instead of leaving raw `.webp` files in `maps\` (e.g. `dor.webp` on `Racehall Copenhagen`).
