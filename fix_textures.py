@@ -22,7 +22,7 @@ from parallel import default_jobs, ordered_map
 # power-of-two dimensions for mipmapped block-compressed textures.
 BLOCK = (b"DXT1", b"DXT3", b"DXT5")
 MAX_TEX_DIM = 4096
-DEFAULT_SCALE = 0.5
+DEFAULT_SCALE = 1.0
 DEFAULT_SCALE_MIN_SIZE = 1024
 
 # Rebuilding a block compressed texture means decoding and recompressing it, so
@@ -149,7 +149,7 @@ def main():
     ap.add_argument("--keep-mips", action="store_true",
                     help="leave AC's truncated mip chains alone")
     ap.add_argument("--scale", type=float, default=DEFAULT_SCALE,
-                    help="scale factor per dimension (default %.2f; 0.5 halves width and height)" % DEFAULT_SCALE)
+                    help="scale factor per dimension (default %.2f; 1.0 keeps full resolution, 0.5 halves width and height)" % DEFAULT_SCALE)
     ap.add_argument("--scale-min-size", type=int, default=DEFAULT_SCALE_MIN_SIZE,
                     help="minimum max(w, h) (inclusive) to apply --scale (default %d; 0 scales all)" % DEFAULT_SCALE_MIN_SIZE)
     ap.add_argument("--jobs", type=int, default=default_jobs(),
@@ -213,7 +213,7 @@ def main():
             src = os.path.join(work, os.path.splitext(f)[0] + "." + why.split()[0])
             shutil.copyfile(os.path.join(tex_dir, f), src)
         mip_arg = str(full_levels(tw, th)) if (w > 0 and h > 0) else "0"
-        cmd = [args.texconv, "-f", fmt, "-m", mip_arg, "-sepalpha", "-y", "-ft", "dds"]
+        cmd = [args.texconv, "-xlum", "-f", fmt, "-m", mip_arg, "-sepalpha", "-y", "-ft", "dds"]
         if w > 0 and h > 0 and (w != tw or h != th):
             cmd += ["-w", str(tw), "-h", str(th)]
         cmd += ["-o", work, src]
@@ -234,7 +234,7 @@ def main():
                 gtw, gth = target_dimensions(got[0], got[1], args.scale, args.scale_min_size)
                 if got[0] != gtw or got[1] != gth:
                     r = subprocess.run(
-                        [args.texconv, "-f", fmt, "-m", str(full_levels(gtw, gth)),
+                        [args.texconv, "-xlum", "-f", fmt, "-m", str(full_levels(gtw, gth)),
                          "-sepalpha", "-y", "-ft", "dds",
                          "-w", str(gtw), "-h", str(gth),
                          "-o", work, src],

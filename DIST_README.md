@@ -10,6 +10,8 @@ Converted tracks are automatically installed into the `out\` folder next to `ac2
 
 ### TBD
 
+- **Full-resolution default `texture_scale`**: Changed `[track] texture_scale` (and `--texture-scale`) default from `0.5` to `1.0` so textures keep full resolution by default.
+- **Legacy `A8L8`/`L8`/`L16` DDS texture fix**: Added `-xlum` to `texconv.exe` in `fix_textures.py` so legacy D3D9 luminance-alpha DDS textures (e.g. `ks_monza`'s `bridge_shadow1.dds`) expand cleanly to RGBA instead of turning opaque green/red.
 - **Grouped per-line CLI config printout & effective INI export**: Prints each applied setting on its own line grouped by source (`(from CLI)`, `(from INI)`, `(defaults)`) with `(default)` markers, and copies the effective `ac2ams1.ini` into each converted track folder (`out\<track>\ac2ams1.ini`).
 - **Tree & bush foliage brightness (`tree_brightness`, `tree_albedo`)**: Added `[track] tree_brightness` (`0.1`–`3.0`, default `1.0` disabled) and `tree_albedo` (`0`–`255`, default `0` disabled) in `ac2ams1.ini` and CLI to adjust detected `ksTree` and cutout/`ksGrass` tree/bush textures without affecting default output, grass cards, fences, or crowds.
 - **Tarmac road surface brightening (`road_brightness`, `preserve_road_brightness`, `road_albedo`)**: Added `[track] road_brightness` (`0.1`–`10.0`, default `1.0` disabled), `preserve_road_brightness` (`true` default; bakes excess AC road `ksDiffuse`/`ksAmbient` lift above `1.0` into two-stage road `_base.dds` instead of clamping), and `road_albedo` (`0`–`255`, default `0` disabled) in `ac2ams1.ini` and CLI.
@@ -116,7 +118,7 @@ Common options:
 
 - `--layout <name>` — layout name for multi-layout tracks (the part after `models_` in `models_<name>.ini`).
 - `--hour HH:MM` — session start time (default `12:00`).
-- `--texture-scale <0..1>` — texture resolution scale per dimension (overrides `ac2ams1.ini`; default `0.5`).
+- `--texture-scale <0..1>` — texture resolution scale per dimension (overrides `ac2ams1.ini`; default `1.0`).
 - `--texture-scale-min-size <px>` — minimum `max(width, height)` (inclusive) to scale textures (overrides `ac2ams1.ini`; default `1024`, so `1024x1024`+ are scaled while `512x512` and smaller are kept unscaled). Also acts as a destination floor for scaled textures: `max(width, height)` is not reduced below the first power-of-two size smaller than this threshold (e.g. with `1024` and `--texture-scale 0.25`, `1024x1024` becomes `512x512` instead of `256x256`).
 - `--road-smoothness <0..1>` — C2 triweight quadratic MLS Y-smoothing strength for physical road meshes (overrides `ac2ams1.ini`; default `0.5`). Mapped uniformly to effective `road_smooth_sigma` in `[0m, 8m]` (`0.0` disables smoothing, `0.5 -> 4m` default, `1.0 -> 8m` max).
 - `--use-default-road-bump-amp` / `--no-use-default-road-bump-amp` — keep AMS1's default `RoadBumpAmp` and `RumbleBumpAmp` from `terrain.tdf` (`true`, default), or set `RoadBumpAmp=0.000` and `RumbleBumpAmp=0.000` in the copied `.tdf` file (`false`) for a smoother surface (overrides `ac2ams1.ini`).

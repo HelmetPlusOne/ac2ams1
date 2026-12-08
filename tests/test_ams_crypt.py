@@ -617,7 +617,9 @@ class AmsFinalizeTests(unittest.TestCase):
         self.assertEqual(fix_textures.target_size(600, 1.0), 1024)
 
     def test_texture_scale_min_size_is_inclusive_at_1024_and_excludes_512(self):
-        # Default min_size=1024: 1024+ scaled, 512 and smaller left unscaled.
+        # Default scale=1.0 keeps full resolution; min_size=1024 scales 1024+ when scale < 1.
+        self.assertEqual(fix_textures.DEFAULT_SCALE, 1.0)
+        self.assertEqual(fix_textures.target_dimensions(4096, 2048), (4096, 2048))
         self.assertEqual(fix_textures.target_dimensions(4096, 2048, 0.5, 1024), (2048, 1024))
         self.assertEqual(fix_textures.target_dimensions(1024, 1024, 0.5, 1024), (512, 512))
         self.assertEqual(fix_textures.target_dimensions(1024, 256, 0.5, 1024), (512, 128))
@@ -767,7 +769,7 @@ class StandaloneCliTests(unittest.TestCase):
             # Missing ini falls back to defaults.
             cfg = steam_paths.load_config(root)
             self.assertFalse(cfg["exists"])
-            self.assertEqual(cfg["texture_scale"], 0.5)
+            self.assertEqual(cfg["texture_scale"], 1.0)
             self.assertEqual(cfg["texture_scale_source"], "default")
             self.assertEqual(cfg["texture_scale_min_size"], 1024)
             self.assertEqual(cfg["texture_scale_min_size_source"], "default")
