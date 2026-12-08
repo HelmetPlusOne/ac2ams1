@@ -53,6 +53,7 @@ HIDDEN_IMPORTS = (
     "numpy",
     "parallel",
     "road_smooth",
+    "shadow_bake",
     "steam_paths",
     "track_zip",
     "verify_install",

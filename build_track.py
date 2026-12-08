@@ -238,7 +238,10 @@ def main():
     ap.add_argument("--install", default=None,
                     help='an AMS GameData\\Locations folder, or "auto" to find it '
                          'in your Steam libraries')
-    ap.add_argument("--hour", default="12:00")
+    ap.add_argument("--hour", default=None,
+                    help="alias for --track-time (default session start time in HH:MM)")
+    ap.add_argument("--track-time", default=None,
+                    help="default session start time in HH:MM (default 08:00; sets .gdb session start on July 1 at Spa-Francorchamps latitude 50.44 N and drives baked shadow sun angle; overrides ac2ams1.ini [track] track_time)")
     ap.add_argument("--bake-size", type=int, default=2048)
     ap.add_argument("--texture-scale", type=float, default=None,
                     help="scale factor per texture dimension (overrides ac2ams1.ini [track] texture_scale; default 1.0)")
@@ -251,11 +254,8 @@ def main():
                     help="keep AMS1 default RoadBumpAmp/RumbleBumpAmp from terrain.tdf (default true; false zeroes RoadBumpAmp and RumbleBumpAmp in the copied .tdf; overrides ac2ams1.ini [track] use_default_road_bump_amp)")
     ap.add_argument("--mesh-coarsening", type=float, default=None,
                     help="deterministic Blender mesh coarsening in [0.0, 1.0] (0.0 disables, 1.0 strongest safe coarsening; overrides ac2ams1.ini [track] mesh_coarsening)")
-    ap.add_argument("--strip-unused-gmt-data",
-                    action=argparse.BooleanOptionalAction, default=None,
-                    help="strip unused collision FaceData/NormalData on CollTarget=False GMTs and dummy UVTangents on flat-normal cutouts (default enabled; overrides ac2ams1.ini [track] strip_unused_gmt_data)")
-    ap.add_argument("--track-shadows", choices=("compact", "off", "full"), default=None,
-                    help="AMS1 track shadow casting mode: compact (default), off, or full (overrides ac2ams1.ini [track] track_shadows)")
+    ap.add_argument("--track-shadows", choices=("baked", "baked_and_cars", "off", "full"), default=None,
+                    help="AMS1 track shadow mode: baked (default), baked_and_cars, off, or full (overrides ac2ams1.ini [track] track_shadows)")
     ap.add_argument("--aiw-narrow-mode", choices=("auto", "on", "off"), default=None,
                     help="narrow/tight-track AIW mode: auto (default), on, or off (overrides ac2ams1.ini [track] aiw_narrow_mode)")
     ap.add_argument("--road-brightness", type=float, default=None,
@@ -344,12 +344,19 @@ def main():
             args.mesh_coarsening = steam_paths.validate_mesh_coarsening(args.mesh_coarsening)
         except ValueError as exc:
             raise SystemExit("--mesh-coarsening: %s" % exc)
-    if args.strip_unused_gmt_data is None:
-        args.strip_unused_gmt_data = config["strip_unused_gmt_data"]
     if args.track_shadows is None:
         args.track_shadows = config["track_shadows"]
     else:
         args.track_shadows = steam_paths.validate_track_shadows(args.track_shadows)
+    raw_time = args.track_time if args.track_time is not None else args.hour
+    if raw_time is None:
+        args.track_time = config["track_time"]
+    else:
+        try:
+            args.track_time = steam_paths.validate_track_time(raw_time)
+        except ValueError as exc:
+            raise SystemExit("--track-time: %s" % exc)
+    args.hour = args.track_time
     if args.aiw_narrow_mode is None:
         args.aiw_narrow_mode = config["aiw_narrow_mode"]
     else:
@@ -436,8 +443,8 @@ def main():
                              road_smoothness=args.road_smoothness,
                              use_default_road_bump_amp=args.use_default_road_bump_amp,
                              mesh_coarsening=args.mesh_coarsening,
-                             strip_unused_gmt_data=args.strip_unused_gmt_data,
                              track_shadows=args.track_shadows,
+                             track_time=args.track_time,
                              aiw_narrow_mode=args.aiw_narrow_mode,
                              road_brightness=args.road_brightness,
                              preserve_road_brightness=args.preserve_road_brightness,
@@ -528,16 +535,13 @@ def main():
         os.path.join(out, steam_paths.INI_NAME),
         {k: getattr(args, k) for k in steam_paths.TRACK_CONFIG_DEFAULTS},
     )
-    cmd = stage_cmd("finalize_track.py", out, "--hour", args.hour,
+    cmd = stage_cmd("finalize_track.py", out, "--track-time", args.track_time,
                     "--ambient", args.scene_ambient,
                     "--road-smoothness", repr(args.road_smoothness),
                     ("--use-default-road-bump-amp"
                      if args.use_default_road_bump_amp
                      else "--no-use-default-road-bump-amp"),
                     "--mesh-coarsening", repr(args.mesh_coarsening),
-                    ("--strip-unused-gmt-data"
-                     if args.strip_unused_gmt_data
-                     else "--no-strip-unused-gmt-data"),
                     "--track-shadows", args.track_shadows)
     preview = track_preview(args.track_dir, args.layout)
     if preview:

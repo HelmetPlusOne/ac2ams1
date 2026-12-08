@@ -33,9 +33,10 @@ DEFAULT_TEXTURE_SCALE_MIN_SIZE = 1024
 DEFAULT_ROAD_SMOOTHNESS = 0.5
 DEFAULT_USE_DEFAULT_ROAD_BUMP_AMP = True
 DEFAULT_MESH_COARSENING = 0.0
-DEFAULT_STRIP_UNUSED_GMT_DATA = True
-DEFAULT_TRACK_SHADOWS = "compact"
-VALID_TRACK_SHADOWS = ("compact", "off", "full")
+DEFAULT_TRACK_SHADOWS = "baked"
+VALID_TRACK_SHADOWS = ("baked", "baked_and_cars", "off", "full")
+DEFAULT_TRACK_TIME = "08:00"
+DEFAULT_TRACK_LATITUDE = 50.44  # Circuit de Spa-Francorchamps latitude (50.44 deg N)
 DEFAULT_AIW_NARROW_MODE = "auto"
 VALID_AIW_NARROW_MODES = ("auto", "on", "off")
 DEFAULT_SURFACE_ALBEDO = 115.0
@@ -54,8 +55,8 @@ TRACK_CONFIG_DEFAULTS = {
     "road_smoothness": DEFAULT_ROAD_SMOOTHNESS,
     "use_default_road_bump_amp": DEFAULT_USE_DEFAULT_ROAD_BUMP_AMP,
     "mesh_coarsening": DEFAULT_MESH_COARSENING,
-    "strip_unused_gmt_data": DEFAULT_STRIP_UNUSED_GMT_DATA,
     "track_shadows": DEFAULT_TRACK_SHADOWS,
+    "track_time": DEFAULT_TRACK_TIME,
     "aiw_narrow_mode": DEFAULT_AIW_NARROW_MODE,
     "road_brightness": DEFAULT_ROAD_BRIGHTNESS,
     "preserve_road_brightness": DEFAULT_PRESERVE_ROAD_BRIGHTNESS,
@@ -170,7 +171,7 @@ def validate_aiw_narrow_mode(mode):
 
 
 def validate_track_shadows(mode):
-    """Validate track_shadows mode ('compact', 'off', or 'full')."""
+    """Validate track_shadows mode ('baked', 'baked_and_cars', 'off', or 'full')."""
     val = str(mode).strip().lower()
     if val not in VALID_TRACK_SHADOWS:
         raise ValueError(
@@ -178,6 +179,22 @@ def validate_track_shadows(mode):
             % (", ".join(VALID_TRACK_SHADOWS), mode)
         )
     return val
+
+
+def validate_track_time(value):
+    """Validate track_time in ``HH:MM`` 24-hour format (e.g. ``08:00``, ``15:30``)."""
+    raw = str(value).strip()
+    m = re.match(r"^(\d{1,2}):(\d{2})$", raw)
+    if not m:
+        raise ValueError(
+            "track_time must be in HH:MM format (e.g. 08:00), got %r" % (value,)
+        )
+    hour, minute = int(m.group(1)), int(m.group(2))
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise ValueError(
+            "track_time hour must be 00..23 and minute 00..59, got %r" % (value,)
+        )
+    return "%02d:%02d" % (hour, minute)
 
 
 def parse_bool_option(raw, name):
@@ -417,10 +434,10 @@ def load_config(base_dir=None):
         "use_default_road_bump_amp_source": "default",
         "mesh_coarsening": DEFAULT_MESH_COARSENING,
         "mesh_coarsening_source": "default",
-        "strip_unused_gmt_data": DEFAULT_STRIP_UNUSED_GMT_DATA,
-        "strip_unused_gmt_data_source": "default",
         "track_shadows": DEFAULT_TRACK_SHADOWS,
         "track_shadows_source": "default",
+        "track_time": DEFAULT_TRACK_TIME,
+        "track_time_source": "default",
         "aiw_narrow_mode": DEFAULT_AIW_NARROW_MODE,
         "aiw_narrow_mode_source": "default",
         "surface_albedo": DEFAULT_SURFACE_ALBEDO,
@@ -516,22 +533,18 @@ def load_config(base_dir=None):
             )
         result["mesh_coarsening"] = coarsening
         result["mesh_coarsening_source"] = "ini"
-    if parser.has_option("track", "strip_unused_gmt_data"):
-        raw = parser.get("track", "strip_unused_gmt_data").strip()
-        result["strip_unused_gmt_data"] = parse_bool_option(
-            raw, "[track] strip_unused_gmt_data"
-        )
-        result["strip_unused_gmt_data_source"] = "ini"
-    elif parser.has_option("track", "strip_non_collidable_faces"):
-        raw = parser.get("track", "strip_non_collidable_faces").strip()
-        result["strip_unused_gmt_data"] = parse_bool_option(
-            raw, "[track] strip_non_collidable_faces"
-        )
-        result["strip_unused_gmt_data_source"] = "ini"
     if parser.has_option("track", "track_shadows"):
         raw = parser.get("track", "track_shadows").strip()
         result["track_shadows"] = validate_track_shadows(raw)
         result["track_shadows_source"] = "ini"
+    if parser.has_option("track", "track_time"):
+        raw = parser.get("track", "track_time").strip()
+        try:
+            norm_time = validate_track_time(raw)
+        except ValueError as exc:
+            raise ValueError("[track] %s" % exc) from exc
+        result["track_time"] = norm_time
+        result["track_time_source"] = "ini"
     if parser.has_option("track", "aiw_narrow_mode"):
         raw = parser.get("track", "aiw_narrow_mode").strip()
         result["aiw_narrow_mode"] = validate_aiw_narrow_mode(raw)

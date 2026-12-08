@@ -73,7 +73,8 @@ convert.bat "<AC track folder>" --encryptor "<path to rfactorcrypt.exe>"
 
 Useful options:
 
-- `--hour HH:MM` sets the session start time.
+- `--track-time HH:MM` (alias `--hour HH:MM`) sets the session start time (default `08:00`) and drives baked shadow sun geometry (`July 1`, `50.44° N`, `NorthDirection = 270`).
+- `--track-shadows <baked|baked_and_cars|off|full>` selects the AMS1 shadow mode (default `baked`).
 - `--skip-geometry` reuses meshes from the previous build.
 - `--jobs <n>` controls parallel Blender and texture jobs.
 - `--ams "<Automobilista folder>"` and `--ac "<Assetto Corsa folder>"` override

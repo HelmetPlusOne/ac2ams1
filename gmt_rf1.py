@@ -1029,8 +1029,8 @@ def rf1_gmt_face_count(path):
     return struct.unpack_from("<I", head, 0x17C)[0]
 
 
-def gmt_bbox_xz(path):
-    """Return ``(xmin, xmax, zmin, zmax)`` from an rF2 v2.52 or rF1 v2.20 GMT header."""
+def gmt_bbox_xyz(path):
+    """Return ``(xmin, xmax, ymin, ymax, zmin, zmax)`` from an rF2 v2.52 or rF1 v2.20 GMT header."""
     try:
         with open(path, "rb") as f:
             head = f.read(RF2_HEADER_SIZE)
@@ -1040,12 +1040,106 @@ def gmt_bbox_xz(path):
         bmin = struct.unpack_from("<3f", head, 0x0C8)
         bmax = struct.unpack_from("<3f", head, 0x0D4)
         return (min(bmin[0], bmax[0]), max(bmin[0], bmax[0]),
+                min(bmin[1], bmax[1]), max(bmin[1], bmax[1]),
                 min(bmin[2], bmax[2]), max(bmin[2], bmax[2]))
     if len(head) >= 0x06C and is_rf1_gmt(head):
         corners = struct.unpack_from("<24f", head, 0x00C)
         xs = corners[0::3]
+        ys = corners[1::3]
         zs = corners[2::3]
-        return (min(xs), max(xs), min(zs), max(zs))
+        return (min(xs), max(xs), min(ys), max(ys), min(zs), max(zs))
+    return None
+
+
+def gmt_bbox_xz(path):
+    """Return ``(xmin, xmax, zmin, zmax)`` from an rF2 v2.52 or rF1 v2.20 GMT header."""
+    bbox = gmt_bbox_xyz(path)
+    if bbox is None:
+        return None
+    return (bbox[0], bbox[1], bbox[4], bbox[5])
+
+
+def gmt_triangles_xyz(path):
+    """Return ``(positions_Nx3, triangles_Mx3)`` numpy arrays from an rF2 or rF1 GMT.
+
+    Returns ``None`` if the file cannot be read or contains no valid triangles.
+    """
+    if _np is None:
+        return None
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return None
+
+    if len(data) >= RF2_HEADER_SIZE and is_rf2_gmt(data):
+        vcount, voff_rel, tcount, toff_rel, nmesh, moff_rel = struct.unpack_from(
+            "<6I", data, 0x13C
+        )
+        voff = voff_rel + 4
+        toff = toff_rel + 4
+        moff = moff_rel + 4
+        if (vcount == 0 or tcount < 3 or nmesh == 0
+                or voff + vcount * RF2_VERTEX_SIZE > len(data)
+                or toff + tcount * 2 > len(data)
+                or moff + nmesh * RF2_MESH_SIZE > len(data)):
+            return None
+        vraw = _np.frombuffer(
+            data, dtype=_np.uint8, offset=voff, count=vcount * RF2_VERTEX_SIZE
+        ).reshape(vcount, RF2_VERTEX_SIZE)
+        pos = vraw[:, 0:12].view("<f4").reshape(vcount, 3).copy()
+        tri_parts = []
+        for mi in range(nmesh):
+            vals = struct.unpack_from("<10I", data, moff + mi * RF2_MESH_SIZE)
+            m_vcount, m_tcount, m_vstart, m_tstart = vals[1], vals[3], vals[6], vals[8]
+            nt = (m_tcount // 3) * 3
+            if nt < 3 or m_vstart + m_vcount > vcount or m_tstart + nt > tcount:
+                continue
+            local_t = _np.frombuffer(
+                data, dtype="<u2", offset=toff + m_tstart * 2, count=nt
+            ).reshape(-1, 3)
+            valid = (local_t[:, 0] < m_vcount) & (local_t[:, 1] < m_vcount) & (local_t[:, 2] < m_vcount)
+            if _np.any(valid):
+                tri_parts.append(local_t[valid].astype(_np.int64) + int(m_vstart))
+        if not tri_parts:
+            return None
+        return pos, _np.concatenate(tri_parts, axis=0)
+
+    if len(data) >= RF1_HEADER_SIZE and is_rf1_gmt(data):
+        nmesh, moff_r = struct.unpack_from("<2I", data, 0x174)
+        moff = moff_r + 4
+        if nmesh == 0 or moff + nmesh * RF1_MESH_SIZE > len(data):
+            return None
+        pos_parts = []
+        tri_parts = []
+        vbase = 0
+        for mi in range(nmesh):
+            mbase = moff + mi * RF1_MESH_SIZE
+            (_mf, voff_r, _u0, _uvo, _u1, _to,
+             vcount, _u2, tcount, trioff_r) = struct.unpack_from("<10I", data, mbase)
+            nt = (tcount // 3) * 3
+            voff = voff_r + 4
+            trioff = trioff_r + 4
+            if (vcount == 0 or nt < 3
+                    or voff + vcount * RF1_VERTEX_SIZE > len(data)
+                    or trioff + nt * 2 > len(data)):
+                continue
+            vraw = _np.frombuffer(
+                data, dtype=_np.uint8, offset=voff, count=vcount * RF1_VERTEX_SIZE
+            ).reshape(vcount, RF1_VERTEX_SIZE)
+            mpos = vraw[:, 0:12].view("<f4").reshape(vcount, 3).copy()
+            local_t = _np.frombuffer(
+                data, dtype="<u2", offset=trioff, count=nt
+            ).reshape(-1, 3)
+            valid = (local_t[:, 0] < vcount) & (local_t[:, 1] < vcount) & (local_t[:, 2] < vcount)
+            if _np.any(valid):
+                pos_parts.append(mpos)
+                tri_parts.append(local_t[valid].astype(_np.int64) + vbase)
+                vbase += vcount
+        if not tri_parts:
+            return None
+        return _np.concatenate(pos_parts, axis=0), _np.concatenate(tri_parts, axis=0)
+
     return None
 
 

@@ -101,9 +101,57 @@ def _encrypt_with_executable(files, executable, root=None):
         _run_encryptor(exe, batch, cwd=cwd)
 
 
+def prepare_gmts_for_ams1(root, mesh_coarsening=0.0, collidable_gmts=None,
+                          drop_flat_tangents=False, max_face_span_gmts=None,
+                          max_face_span=None, empty_face_gmts=None):
+    """Convert all unencrypted rF2 GMT v2.52 files under ``root`` to AMS1/rF1 GMT v2.20.
+
+    Leaves assets unencrypted so post-processing stages (such as baked vertex-color
+    shadows in ``shadow_bake``) can read and modify the rF1 GMTs and DDS alpha maps
+    before ``encrypt_assets`` encrypts them for AMS1.
+    """
+    collidable = (
+        {name.lower() for name in collidable_gmts}
+        if collidable_gmts is not None else None
+    )
+    capped = (
+        {name.lower() for name in max_face_span_gmts}
+        if max_face_span_gmts is not None else None
+    )
+    files = []
+    for folder, _, names in os.walk(root):
+        for name in names:
+            if os.path.splitext(name)[1].lower() == ".gmt":
+                files.append(os.path.join(folder, name))
+    files.sort()
+    converted = 0
+    for path in files:
+        signature, _key = crypt_info(path)
+        if signature == AMS_SIGNATURE:
+            continue
+        low = os.path.basename(path).lower()
+        include_faces = True if collidable is None else (low in collidable)
+        face_span = (
+            max_face_span
+            if (capped is not None and max_face_span and low in capped)
+            else None
+        )
+        _prepare_gmt_for_ams1(
+            path, mesh_coarsening=mesh_coarsening,
+            include_faces=include_faces,
+            drop_flat_tangents=drop_flat_tangents,
+            max_face_span=face_span)
+        if (empty_face_gmts is not None and face_span
+                and gmt_rf1.rf1_gmt_face_count(path) == 0):
+            empty_face_gmts.add(low)
+        converted += 1
+    return converted
+
+
 def encrypt_assets(root, mesh_coarsening=0.0, collidable_gmts=None,
                    drop_flat_tangents=False, max_face_span_gmts=None,
-                   max_face_span=None, empty_face_gmts=None):
+                   max_face_span=None, empty_face_gmts=None,
+                   pre_encrypt_hook=None):
     """Encrypt all loose GMT and DDS assets under a staged location.
 
     When ``collidable_gmts`` is provided (a collection of lowercased GMT
@@ -115,6 +163,9 @@ def encrypt_assets(root, mesh_coarsening=0.0, collidable_gmts=None,
     GMTs drop oversized collision faces exceeding ``max_face_span`` meters in
     X or Z; any such GMT left with 0 faces is added to ``empty_face_gmts`` if
     a set is supplied.
+    When ``pre_encrypt_hook`` is provided, it is invoked with ``(root,)``
+    after all GMTs have been converted to unencrypted AMS1/rF1 v2.20 and
+    before GMT/DDS encryption begins (e.g. for vertex-color shadow baking).
     """
     tools = _library()
     collidable = (
@@ -154,6 +205,9 @@ def encrypt_assets(root, mesh_coarsening=0.0, collidable_gmts=None,
                     and gmt_rf1.rf1_gmt_face_count(path) == 0):
                 empty_face_gmts.add(low)
         to_encrypt.append(path)
+
+    if pre_encrypt_hook is not None:
+        pre_encrypt_hook(root)
 
     if to_encrypt:
         if tools is None:

@@ -92,7 +92,7 @@ GDB = """{layout}
   SkyBlendSunAngles=(-20.0,-5.0,10.0,25.0)
   ShadowMinSunAngle=15.0
 
-  // Sun high overhead. Change these to move the sun.
+  // Sun position (Spa-Francorchamps latitude: 50.44 deg N)
   TestDayStart = {hour}
   Practice1Start = {hour}
   Practice2Start = {hour}
@@ -101,10 +101,10 @@ GDB = """{layout}
   WarmupStart = {hour}
   RaceStart = {hour}
 
-  Latitude = -25.0
-  NorthDirection = 0
+  Latitude = {latitude:.2f}
+  NorthDirection = 270
   Altitude = 0
-  RaceDate = March 17
+  RaceDate = July 1
 
   SunriseAmbientRGB = (150,150,175)
   SunriseDirectionalRGB = (180,155,145)
@@ -267,20 +267,41 @@ def sun_direction(out_dir):
 
 
 DRIVABLE_PREFIXES = ("road", "cem", "conc", "rmbl", "gras", "grvl", "dstg", "dirt")
-COMPACT_SHADOW_MAX_RADIUS = 60.0
-COMPACT_SHADOW_MAX_TRIS = 8000
+ROAD_RECEIVER_PREFIXES = ("road", "cem", "conc", "rmbl")
 FULL_SHADOW_MAX_RADIUS = 150.0
+BAKED_BRIDGE_SHADOW_MAX_CASTERS = 30
+BAKED_DYNAMIC_SHADOW_MAX_CASTERS = 50
+FULL_SHADOW_MAX_CASTERS = 100
+MAX_SHADOW_RECEIVERS = 220
+NEAR_TRACK_TREE_SHADOW_DIST = 50.0
+OVERHEAD_BRIDGE_MIN_HEIGHT = 2.5
+OVERHEAD_BRIDGE_MAX_HEIGHT = 25.0
+OVERHEAD_BRIDGE_MIN_SPAN = 6.0
+OVERHEAD_BRIDGE_MIN_AREA = 20.0
+OVERHEAD_BRIDGE_MAX_RADIUS = 80.0
+OVERHEAD_BRIDGE_MAX_TRIS = 20000
+NEAR_TRACK_STRUCTURE_MIN_HEIGHT = 2.5
+NEAR_TRACK_STRUCTURE_MIN_SPAN_Y = 2.0
+NEAR_TRACK_STRUCTURE_MAX_DIST = 40.0
+NEAR_TRACK_STRUCTURE_MAX_RADIUS = 80.0
+NEAR_TRACK_STRUCTURE_MAX_TRIS = 20000
 
 
-def is_shadow_receiver(meta, row, mode="compact"):
+def is_shadow_receiver(meta, row, mode="baked"):
     """Return True when this AMS1 instance should receive projected shadows.
 
     AMS1 (gMotor 2.0) projects every active ShadowCaster texture onto every
     overlapping ShadowReceiver mesh in a separate pass. Stock AMS1 tracks set
-    ShadowReceiver=True only on road/ground surfaces (~6-23% of instances)
-    rather than on trees, fences, and props, keeping car shadows intact while
-    preventing N_casters * N_receivers pass explosions.
+    ShadowReceiver=True only on road/ground surfaces rather than on trees,
+    poles, barriers, grandstands, and props, keeping car shadows intact while
+    preventing N_casters * N_receivers pass exhaustion (even in ``full`` mode).
+
+    In ``baked`` mode (static baked shadows only, no car shadows on road),
+    returns False so AMS1 does not project live car shadows onto road/ground
+    surfaces.
     """
+    if mode == "baked":
+        return False
     if not row.get("render", True) or row.get("timing"):
         return False
     if meta is None:
@@ -291,28 +312,74 @@ def is_shadow_receiver(meta, row, mode="compact"):
         return False
     if meta.get("shader") in ("ksTree", "ksGrass"):
         return False
-    if mode == "full":
-        return True
     mat_prefix = str(meta.get("rf2_material", "")).split("_", 1)[0].lower()
     if row.get("physical") and mat_prefix in DRIVABLE_PREFIXES:
         return True
     if meta.get("ground_like") or meta.get("track_surface"):
         return True
-    return float(meta.get("upward", 0.0)) >= 0.5
+    if mat_prefix in DRIVABLE_PREFIXES and float(meta.get("upward", 0.0)) >= 0.7:
+        return True
+    return False
 
 
-def shadow_caster(meta, cutouts, mode="compact", radius=0.0, tris=0):
+_TREE_GRASS_TOKENS = (
+    "tree", "bush", "shrub", "foliage", "leaf", "leaves", "branch",
+    "pine", "oak", "birch", "forest", "hedge", "alber", "cespugl",
+    "fogl", "canopy", "spruce", "cypress", "palm",
+    "grass", "weed", "fern", "plant", "veget", "ivy", "vine",
+    "reed", "moss", "erba",
+)
+
+
+def is_tree_or_grass_object(meta, row=None):
+    """Return True when ``meta``/``row`` is a tree, bush, or grass-like object."""
+    if not meta or not meta.get("render", True):
+        return False
+    if meta.get("decal") or meta.get("backdrop"):
+        return False
+    if meta.get("ground_like") or meta.get("track_surface"):
+        return False
+    if row is not None and row.get("physical"):
+        return False
+    if float(meta.get("upward", 0.0)) >= 0.9:
+        return False
+    sh = meta.get("shader") or ""
+    if sh in ("ksTree", "ksGrass"):
+        return True
+    ac = (meta.get("ac_material") or "").lower()
+    rf2 = (meta.get("rf2_material") or "").lower()
+    tx = ((meta.get("textures") or {}).get("txDiffuse") or "").lower()
+    mesh = (meta.get("mesh") or (row.get("mesh") if row else "") or "").lower()
+    if "shadow" in ac or "shadow" in tx:
+        return False
+    haystack = (ac, rf2, tx, mesh)
+    return any(tok in s for tok in _TREE_GRASS_TOKENS for s in haystack if s)
+
+
+def shadow_caster(meta, cutouts, mode="baked", radius=0.0, tris=0, row=None):
     """Return ``(kind, map_size)`` for AMS1 ShadowCaster, or None.
 
     Modes:
-      - ``off``: no track ShadowCaster entries (cars still cast shadows onto
-        ShadowReceiver=True ground/road surfaces).
-      - ``compact`` (default): only compact opaque structures (radius <= 60 m,
-        <= 8000 tris) at 32x32 or 64x64; skips foliage/alpha-tested Texture
-        shadow maps to match stock AMS1 shadow budgets.
-      - ``full``: opaque and alpha-tested cutouts up to 150 m radius at 64x64.
+      - ``baked`` (default): static track shadows (trees, grass, grandstands,
+        pit buildings, bridges, walls, props) are baked into vertex colors,
+        road/ground has ``ShadowReceiver=False`` with stripped ``FaceData`` (no
+        car shadows on the road), and overhead bridges/gantries (prioritized
+        first, up to 30) plus near-track opaque buildings/structures (filling
+        remaining slots up to 50 total) receive live ``Dynamic, Solid`` casters
+        via ``apply_overhead_bridge_casters`` and
+        ``apply_near_track_structure_casters`` so cars darken dynamically while
+        keeping baked tarmac shadows intact.
+      - ``baked_and_cars``: static track shadows are baked into vertex colors
+        and large overhead bridges/gantries hanging over the track surface
+        receive live ``(Dynamic, Solid, 64, 64)`` casters via
+        ``apply_overhead_bridge_casters`` so cars darken underneath while
+        keeping live car shadows on road/ground (bridges are skipped from
+        static baking to avoid double-darkening the tarmac).
+      - ``off``: no track ShadowCaster entries.
+      - ``full``: live opaque and alpha-tested cutouts up to 150 m radius at
+        64x64.
     """
-    if mode == "off" or meta is None:
+    if mode in ("off", "baked", "baked_and_cars") or meta is None:
         return None
     if not meta.get("render", True) or not meta.get("cast_shadows"):
         return None
@@ -324,15 +391,6 @@ def shadow_caster(meta, cutouts, mode="compact", radius=0.0, tris=0):
         return None
 
     r = float(radius or meta.get("radius", 0.0) or 0.0)
-    t = int(tris or meta.get("tris", 0) or 0)
-
-    if mode == "compact":
-        if meta.get("alpha_test") or meta.get("shader") in ("ksTree", "ksGrass"):
-            return None
-        if r > COMPACT_SHADOW_MAX_RADIUS or t > COMPACT_SHADOW_MAX_TRIS:
-            return None
-        size = 32 if r <= 25.0 else 64
-        return ("Solid", size)
 
     # mode == "full"
     if r > FULL_SHADOW_MAX_RADIUS:
@@ -340,6 +398,467 @@ def shadow_caster(meta, cutouts, mode="compact", radius=0.0, tris=0):
     if meta.get("alpha_test"):
         return ("Texture", 64) if meta.get("rf2_material") in cutouts else None
     return ("Solid", 64)
+
+
+def _shadow_caster_cap(mode):
+    if mode == "off":
+        return 0
+    if mode == "baked":
+        return BAKED_DYNAMIC_SHADOW_MAX_CASTERS
+    if mode == "baked_and_cars":
+        return BAKED_BRIDGE_SHADOW_MAX_CASTERS
+    return FULL_SHADOW_MAX_CASTERS
+
+
+def _load_aiw_main_waypoints_xyz_width(aiw_path):
+    """Return ``(xyz_Nx3, half_width_N)`` numpy arrays for main AIW waypoints."""
+    if not aiw_path or not os.path.isfile(aiw_path):
+        return None, None
+    import numpy as np
+
+    with open(aiw_path, encoding="utf-8", errors="replace") as f:
+        txt = f.read()
+
+    main_pts = []
+    main_hw = []
+    all_pts = []
+    all_hw = []
+    for blk in txt.split("wp_pos=")[1:]:
+        pm = re.match(r"\(([-\d.]+),([-\d.]+),([-\d.]+)\)", blk)
+        if not pm:
+            continue
+        pt = (float(pm.group(1)), float(pm.group(2)), float(pm.group(3)))
+        wm = re.search(r"wp_width=\(([-\d.]+),([-\d.]+),", blk)
+        hw = max(float(wm.group(1)), float(wm.group(2))) if wm else 6.0
+        hw = max(4.0, min(14.0, hw))
+        all_pts.append(pt)
+        all_hw.append(hw)
+        if "wp_branchID=(0)" in blk:
+            main_pts.append(pt)
+            main_hw.append(hw)
+
+    pts = main_pts if main_pts else all_pts
+    hws = main_hw if main_hw else all_hw
+    if not pts:
+        return None, None
+    return np.asarray(pts, dtype=np.float64), np.asarray(hws, dtype=np.float64)
+
+
+def apply_overhead_bridge_casters(exported, gmt_dir=None, aiw_path=None,
+                                  src_name_map=None,
+                                  max_casters=BAKED_BRIDGE_SHADOW_MAX_CASTERS):
+    """Assign live ``(Dynamic, Solid, 64, 64)`` ShadowCasters to overhead bridges.
+
+    Used in ``track_shadows=baked`` and ``track_shadows=baked_and_cars`` modes
+    so bridges, overpasses, tunnel roofs, and large sponsor/start gantries
+    hanging over the track surface cast real-time shadows onto moving cars
+    driving underneath (in gMotor 2.0, ``Static`` casters do not project onto
+    cars; stock AMS1 start gantries and overhead structures use ``Dynamic``)
+    without spending AMS1's shadow pool on roadside props.
+    """
+    cap = max(0, int(max_casters))
+    if not gmt_dir or not aiw_path or cap <= 0:
+        return {"bridges": 0, "dropped": 0}
+    wps, hws = _load_aiw_main_waypoints_xyz_width(aiw_path)
+    if wps is None or len(wps) == 0:
+        return {"bridges": 0, "dropped": 0}
+
+    import gmt_rf1
+    import numpy as np
+
+    src_map = src_name_map or {}
+    wpx = wps[:, 0]
+    wpy = wps[:, 1]
+    wpz = wps[:, 2]
+    max_hw = float(np.max(hws))
+
+    detected = []
+    for idx, row in enumerate(exported):
+        if not row.get("render", True) or row.get("timing"):
+            continue
+        meta = row.get("_meta")
+        if meta is None or not meta.get("render", True) or not meta.get("cast_shadows"):
+            continue
+        if meta.get("decal") or meta.get("backdrop"):
+            continue
+        if meta.get("alpha_test") or meta.get("needs_blend"):
+            continue
+        if is_tree_or_grass_object(meta, row=row):
+            continue
+
+        r = float(row.get("radius") or meta.get("radius") or 0.0)
+        t = int(row.get("tris") or meta.get("tris") or 0)
+        if r > OVERHEAD_BRIDGE_MAX_RADIUS or t > OVERHEAD_BRIDGE_MAX_TRIS:
+            continue
+
+        gmt_name = row.get("gmt") or ""
+        src_file = src_map.get(gmt_name.lower(), gmt_name)
+        if not src_file:
+            continue
+        src_path = os.path.join(gmt_dir, src_file)
+        bbox = gmt_rf1.gmt_bbox_xyz(src_path)
+        if bbox is None:
+            continue
+        xmin, xmax, ymin, ymax, zmin, zmax = bbox
+        if r <= 0.0:
+            est_r = 0.5 * ((xmax - xmin) ** 2 + (ymax - ymin) ** 2 + (zmax - zmin) ** 2) ** 0.5
+            if est_r > OVERHEAD_BRIDGE_MAX_RADIUS:
+                continue
+
+        near_mask = (
+            (wpx >= xmin - max_hw) & (wpx <= xmax + max_hw)
+            & (wpz >= zmin - max_hw) & (wpz <= zmax + max_hw)
+            & (ymax >= wpy + OVERHEAD_BRIDGE_MIN_HEIGHT)
+            & (ymin <= wpy + OVERHEAD_BRIDGE_MAX_HEIGHT)
+        )
+        if not np.any(near_mask):
+            continue
+
+        geom = gmt_rf1.gmt_triangles_xyz(src_path)
+        if geom is None:
+            continue
+        pos, tris = geom
+        if len(tris) == 0 or len(tris) > OVERHEAD_BRIDGE_MAX_TRIS:
+            continue
+
+        nw = wps[near_mask]
+        nhw = hws[near_mask]
+        p0 = pos[tris[:, 0]].astype(np.float64)
+        p1 = pos[tris[:, 1]].astype(np.float64)
+        p2 = pos[tris[:, 2]].astype(np.float64)
+        tc = (p0 + p1 + p2) / 3.0
+        areas = 0.5 * np.linalg.norm(np.cross(p1 - p0, p2 - p0), axis=1)
+
+        ov_mask = np.zeros(len(tc), dtype=bool)
+        for s0 in range(0, len(tc), 4096):
+            c = tc[s0:s0 + 4096]
+            d2 = (c[:, None, 0] - nw[None, :, 0]) ** 2 + (c[:, None, 2] - nw[None, :, 2]) ** 2
+            j = np.argmin(d2, axis=1)
+            dist = np.sqrt(d2[np.arange(len(c)), j])
+            dy = c[:, 1] - nw[j, 1]
+            ov_mask[s0:s0 + 4096] = (
+                (dist <= nhw[j])
+                & (dy >= OVERHEAD_BRIDGE_MIN_HEIGHT)
+                & (dy <= OVERHEAD_BRIDGE_MAX_HEIGHT)
+            )
+        if not np.any(ov_mask):
+            continue
+
+        ov_area = float(areas[ov_mask].sum())
+        if ov_area < OVERHEAD_BRIDGE_MIN_AREA:
+            continue
+        ov_verts = pos[tris[ov_mask]].reshape(-1, 3)
+        span_xz = float(np.hypot(
+            float(ov_verts[:, 0].max() - ov_verts[:, 0].min()),
+            float(ov_verts[:, 2].max() - ov_verts[:, 2].min()),
+        ))
+        if span_xz < OVERHEAD_BRIDGE_MIN_SPAN:
+            continue
+
+        detected.append((-ov_area, -span_xz, idx, row))
+
+    detected.sort(key=lambda item: (item[0], item[1], item[2]))
+    kept = detected[:cap]
+    for _neg_area, _neg_span, _idx, row in kept:
+        row["shadow"] = ("Solid", 64, "Dynamic")
+        row["_bridge_caster"] = True
+    return {"bridges": len(kept), "dropped": max(0, len(detected) - len(kept))}
+
+
+def apply_near_track_structure_casters(exported, gmt_dir=None, aiw_path=None,
+                                       src_name_map=None,
+                                       max_casters=BAKED_DYNAMIC_SHADOW_MAX_CASTERS):
+    """Assign live ``(Dynamic, Solid, ...)`` ShadowCasters to near-track buildings/structures.
+
+    Used in ``track_shadows=baked`` mode after ``apply_overhead_bridge_casters``
+    so pit buildings, grandstands, marshal towers, and tall trackside walls
+    close to the road cast dynamic shadows onto cars without touching the baked
+    tarmac (road/ground has ``ShadowReceiver=False`` in ``baked`` mode).
+    """
+    cap = max(0, int(max_casters))
+    existing = sum(
+        1 for row in exported
+        if row.get("shadow") is not None
+        and row.get("render", True)
+        and not row.get("timing")
+    )
+    remaining = max(0, cap - existing)
+    if not gmt_dir or not aiw_path or remaining <= 0:
+        return {"structures": 0, "dropped": 0, "existing": existing, "cap": cap}
+
+    wps, hws = _load_aiw_main_waypoints_xyz_width(aiw_path)
+    if wps is None or len(wps) == 0:
+        return {"structures": 0, "dropped": 0, "existing": existing, "cap": cap}
+
+    import gmt_rf1
+    import numpy as np
+
+    src_map = src_name_map or {}
+    wpx = wps[:, 0]
+    wpy = wps[:, 1]
+    wpz = wps[:, 2]
+
+    detected = []
+    for idx, row in enumerate(exported):
+        if row.get("shadow") is not None:
+            continue
+        if not row.get("render", True) or row.get("timing"):
+            continue
+        meta = row.get("_meta")
+        if meta is None or not meta.get("render", True) or not meta.get("cast_shadows"):
+            continue
+        if meta.get("decal") or meta.get("backdrop"):
+            continue
+        if meta.get("alpha_test") or meta.get("needs_blend"):
+            continue
+        if is_tree_or_grass_object(meta, row=row):
+            continue
+        if meta.get("ground_like") or meta.get("track_surface"):
+            continue
+        if float(meta.get("upward", 0.0)) >= 0.7:
+            continue
+        mat_prefix = str(meta.get("rf2_material", "")).split("_", 1)[0].lower()
+        if mat_prefix in DRIVABLE_PREFIXES:
+            continue
+
+        r = float(row.get("radius") or meta.get("radius") or 0.0)
+        t = int(row.get("tris") or meta.get("tris") or 0)
+        if r > NEAR_TRACK_STRUCTURE_MAX_RADIUS or t > NEAR_TRACK_STRUCTURE_MAX_TRIS:
+            continue
+
+        gmt_name = row.get("gmt") or ""
+        src_file = src_map.get(gmt_name.lower(), gmt_name)
+        if not src_file:
+            continue
+        src_path = os.path.join(gmt_dir, src_file)
+        bbox = gmt_rf1.gmt_bbox_xyz(src_path)
+        if bbox is None:
+            continue
+        xmin, xmax, ymin, ymax, zmin, zmax = bbox
+        est_r = 0.5 * ((xmax - xmin) ** 2 + (ymax - ymin) ** 2 + (zmax - zmin) ** 2) ** 0.5
+        eff_r = r if r > 0.0 else est_r
+        if eff_r > NEAR_TRACK_STRUCTURE_MAX_RADIUS:
+            continue
+
+        span_y = ymax - ymin
+        if span_y < NEAR_TRACK_STRUCTURE_MIN_SPAN_Y:
+            continue
+
+        dx = np.maximum(0.0, np.maximum(xmin - wpx, wpx - xmax))
+        dz = np.maximum(0.0, np.maximum(zmin - wpz, wpz - zmax))
+        center_dists = np.sqrt(dx * dx + dz * dz)
+        edge_dists = np.maximum(0.0, center_dists - hws)
+        best_j = int(np.argmin(edge_dists))
+        edge_dist = float(edge_dists[best_j])
+        if edge_dist > NEAR_TRACK_STRUCTURE_MAX_DIST:
+            continue
+
+        road_y = float(wpy[best_j])
+        height_above_road = ymax - road_y
+        if height_above_road < NEAR_TRACK_STRUCTURE_MIN_HEIGHT:
+            continue
+        if ymin > road_y + OVERHEAD_BRIDGE_MAX_HEIGHT:
+            continue
+
+        max_reach = min(NEAR_TRACK_STRUCTURE_MAX_DIST, max(10.0, height_above_road * 2.5))
+        if edge_dist > max_reach:
+            continue
+
+        horiz_extent = float(np.hypot(xmax - xmin, zmax - zmin))
+        score = (
+            min(height_above_road, 25.0) * (min(max(horiz_extent, 2.0), 60.0) ** 0.5)
+        ) / (edge_dist + 6.0)
+        map_size = 64 if eff_r >= 20.0 else 32
+        detected.append((-score, edge_dist, idx, row, map_size))
+
+    detected.sort(key=lambda item: (item[0], item[1], item[2]))
+    kept = detected[:remaining]
+    for _neg_score, _edge_dist, _idx, row, map_size in kept:
+        row["shadow"] = ("Solid", map_size, "Dynamic")
+    return {
+        "structures": len(kept),
+        "dropped": max(0, len(detected) - len(kept)),
+        "existing": existing,
+        "cap": cap,
+    }
+
+
+def format_shadow_caster(sc):
+    """Format a ``row["shadow"]`` tuple into an AMS1 ``ShadowCaster=(...)`` tag."""
+    if not sc:
+        return ""
+    if len(sc) >= 3:
+        kind, size, cast_mode = sc[0], sc[1], sc[2]
+    else:
+        kind, size = sc[0], sc[1]
+        cast_mode = "Static"
+    return "ShadowCaster=(%s, %s, %d, %d)" % (cast_mode, kind, size, size)
+
+
+def _bbox_aiw_dist_xz(bbox, wpx, wpz):
+    """Minimum 2D XZ distance in meters from an axis-aligned bbox to AIW waypoints."""
+    import numpy as np
+
+    x0, x1, z0, z1 = bbox
+    dx = np.maximum(0.0, np.maximum(x0 - wpx, wpx - x1))
+    dz = np.maximum(0.0, np.maximum(z0 - wpz, wpz - z1))
+    return float(np.sqrt(np.min(dx * dx + dz * dz)))
+
+
+def apply_shadow_receiver_budget(exported, gmt_dir=None, aiw_path=None,
+                                 src_name_map=None,
+                                 max_receivers=MAX_SHADOW_RECEIVERS):
+    """Cap ``ShadowReceiver=True`` instances to stock AMS1/gMotor 2.0 limits (~220 max)."""
+    cap = max(0, int(max_receivers))
+    candidates = [
+        row for row in exported
+        if row.get("shadow_receiver")
+        and row.get("render", True)
+        and not row.get("timing")
+    ]
+    total = len(candidates)
+    if total <= cap:
+        return {"candidates": total, "kept": total, "dropped": 0, "cap": cap}
+
+    if cap <= 0:
+        for row in candidates:
+            row["shadow_receiver"] = False
+        return {"candidates": total, "kept": 0, "dropped": total, "cap": 0}
+
+    wpx = wpz = None
+    wps = load_aiw_waypoints_xz(aiw_path) if aiw_path else []
+    if wps:
+        import numpy as np
+
+        step = max(1, len(wps) // 600)
+        wp_arr = np.asarray(wps[::step], dtype=np.float64)
+        wpx = wp_arr[:, 0]
+        wpz = wp_arr[:, 1]
+
+    src_map = src_name_map or {}
+    gmt_rf1_mod = None
+    if wpx is not None and gmt_dir:
+        import gmt_rf1 as gmt_rf1_mod
+
+    scored = []
+    for idx, row in enumerate(candidates):
+        meta = row.get("_meta") or {}
+        mat_prefix = str(meta.get("rf2_material", "")).split("_", 1)[0].lower()
+        is_road = bool(meta.get("track_surface")) or mat_prefix in ROAD_RECEIVER_PREFIXES
+        is_phys = bool(row.get("physical"))
+        tier = 0 if is_road else (1 if is_phys else 2)
+
+        dist = row.get("aiw_dist")
+        if dist is None and wpx is not None and gmt_rf1_mod is not None:
+            gmt_name = row.get("gmt") or ""
+            src_file = src_map.get(gmt_name.lower(), gmt_name)
+            if src_file:
+                bbox = gmt_rf1_mod.gmt_bbox_xz(os.path.join(gmt_dir, src_file))
+                if bbox is not None:
+                    dist = _bbox_aiw_dist_xz(bbox, wpx, wpz)
+
+        if dist is not None:
+            key = (tier, 0, float(dist), idx)
+        else:
+            key = (tier, 1, -float(row.get("radius") or 0.0), idx)
+        scored.append((key, row))
+
+    scored.sort(key=lambda item: item[0])
+    for _key, row in scored[cap:]:
+        row["shadow_receiver"] = False
+    return {"candidates": total, "kept": cap, "dropped": total - cap, "cap": cap}
+
+
+def apply_shadow_caster_budget(exported, mode="baked", gmt_dir=None,
+                               aiw_path=None, src_name_map=None,
+                               max_casters=None):
+    """Prioritize and cap ``row["shadow"]`` entries to fit gMotor 2.0's shadow pool."""
+    cap = _shadow_caster_cap(mode) if max_casters is None else max(0, int(max_casters))
+    candidates = [
+        row for row in exported
+        if row.get("shadow") is not None
+        and row.get("render", True)
+        and not row.get("timing")
+    ]
+    total_candidates = len(candidates)
+    if total_candidates == 0:
+        return {"candidates": 0, "kept": 0, "dropped": 0, "dropped_far_trees": 0, "cap": cap}
+
+    if cap <= 0:
+        for row in candidates:
+            row["shadow"] = None
+        return {
+            "candidates": total_candidates,
+            "kept": 0,
+            "dropped": total_candidates,
+            "dropped_far_trees": 0,
+            "cap": 0,
+        }
+
+    wpx = wpz = None
+    wps = load_aiw_waypoints_xz(aiw_path) if aiw_path else []
+    if wps:
+        import numpy as np
+
+        step = max(1, len(wps) // 600)
+        wp_arr = np.asarray(wps[::step], dtype=np.float64)
+        wpx = wp_arr[:, 0]
+        wpz = wp_arr[:, 1]
+
+    src_map = src_name_map or {}
+    gmt_rf1_mod = None
+    if wpx is not None and gmt_dir:
+        import gmt_rf1 as gmt_rf1_mod
+
+    scored = []
+    dropped_far_trees = 0
+    for idx, row in enumerate(candidates):
+        sc = row["shadow"]
+        meta = row.get("_meta") or {}
+        is_tree = (
+            sc[0] == "Texture"
+            or is_tree_or_grass_object(meta, row=row)
+            or bool(meta.get("alpha_test"))
+        )
+        dist = row.get("aiw_dist")
+        if dist is None and wpx is not None and gmt_rf1_mod is not None:
+            gmt_name = row.get("gmt") or ""
+            src_file = src_map.get(gmt_name.lower(), gmt_name)
+            if src_file:
+                bbox = gmt_rf1_mod.gmt_bbox_xz(os.path.join(gmt_dir, src_file))
+                if bbox is not None:
+                    dist = _bbox_aiw_dist_xz(bbox, wpx, wpz)
+
+        if is_tree and dist is not None and float(dist) > NEAR_TRACK_TREE_SHADOW_DIST:
+            row["shadow"] = None
+            dropped_far_trees += 1
+            continue
+
+        r = max(1.0, float(row.get("radius") or meta.get("radius") or 0.0))
+        bridge_tier = 0 if row.get("_bridge_caster") else 1
+        if dist is not None:
+            eff_r = min(r, 25.0) if is_tree else min(r, 80.0)
+            kind_weight = 0.70 if is_tree else 1.0
+            score = kind_weight * (eff_r ** 0.7) / (float(dist) + 15.0)
+            key = (bridge_tier, 0, -score, float(dist), -r, idx)
+        else:
+            key = (bridge_tier, 1, 1 if is_tree else 0, -min(r, 80.0), 0.0, idx)
+        scored.append((key, row))
+
+    scored.sort(key=lambda item: item[0])
+    kept = len(scored)
+    if kept > cap:
+        for _key, row in scored[cap:]:
+            row["shadow"] = None
+        kept = cap
+
+    return {
+        "candidates": total_candidates,
+        "kept": kept,
+        "dropped": total_candidates - kept,
+        "dropped_far_trees": dropped_far_trees,
+        "cap": cap,
+    }
 
 
 def ams_lod_range(meta, row):
@@ -1134,6 +1653,41 @@ def zero_tdf_road_bump_amp(tdf_text):
     return tdf_text
 
 
+def gmt_face_keep_set(exported, far_offroad=(), mode="baked_and_cars"):
+    """Return lowercased GMT basenames that must keep CPU FaceData/NormalData.
+
+    AMS1 (gMotor 2.0) uses per-GMT FaceData/NormalData for:
+      - physics/HAT collision (``CollTarget=True`` / ``HATTarget=True``),
+      - timing gate crossings (``timing=True``),
+      - live ``ShadowCaster`` geometry in ``baked`` / ``baked_and_cars`` /
+        ``full`` modes, and
+      - projected shadow clipping onto ``ShadowReceiver=True`` road/ground
+        surfaces in ``baked_and_cars`` / ``full`` modes (for live car shadows
+        on visual-only AC road/kerb meshes).
+
+    In ``baked`` mode, visual-only road/ground surfaces are stripped while
+    live overhead bridge and near-track building casters keep FaceData so
+    cars darken dynamically. In ``off`` mode, FaceData/NormalData is kept
+    only on collidable/physical and timing GMTs.
+    """
+    keep_receivers = mode in ("baked_and_cars", "full")
+    keep_casters = mode in ("baked", "baked_and_cars", "full")
+    far = {name.lower() for name in far_offroad}
+    keep = {
+        row["gmt"].lower()
+        for row in exported
+        if (
+            (row.get("physical") or (keep_receivers and row.get("shadow_receiver")))
+            and row["gmt"].lower() not in far
+        )
+        or row.get("timing")
+        or (keep_casters and row.get("shadow") is not None)
+    }
+    keep.update({"xfinish.gmt", "xsector1.gmt", "xsector2.gmt",
+                 "xpitin.gmt", "xpitout.gmt", "skyboxi.gmt"})
+    return keep
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("out_dir", help="out/<track> from convert_track.py")
@@ -1147,8 +1701,10 @@ def main():
                     help="scene ambient level, 0-255; lower if surfaces blow out")
     ap.add_argument("--sun", type=int, default=255,
                     help="directional light level, 0-255")
-    ap.add_argument("--hour", default="12:00",
-                    help="time of day for every session, e.g. 12:00")
+    ap.add_argument("--hour", default=None,
+                    help="alias for --track-time (time of day for every session, e.g. 08:00)")
+    ap.add_argument("--track-time", default=None,
+                    help="default session start time in HH:MM (default 08:00 from ac2ams1.ini; sets .gdb session start on July 1 at Spa-Francorchamps latitude 50.44 N and drives baked shadow sun angle)")
     ap.add_argument("--install", default=None,
                     help="AMS GameData\\Locations folder to copy into")
     ap.add_argument("--preview",
@@ -1162,11 +1718,8 @@ def main():
                     help="keep AMS1 default RoadBumpAmp/RumbleBumpAmp from terrain.tdf (default from ac2ams1.ini / true; false zeroes RoadBumpAmp and RumbleBumpAmp in the copied .tdf)")
     ap.add_argument("--mesh-coarsening", type=float, default=None,
                     help="mesh coarsening strength in [0.0, 1.0] (controls rF1 vertex normal dedup tolerance; default from ac2ams1.ini / 0.0)")
-    ap.add_argument("--strip-unused-gmt-data",
-                    action=argparse.BooleanOptionalAction, default=None,
-                    help="strip unused collision FaceData/NormalData on CollTarget=False GMTs and dummy UVTangents on flat-normal cutouts (default from ac2ams1.ini / true)")
-    ap.add_argument("--track-shadows", choices=("compact", "off", "full"), default=None,
-                    help="AMS1 track shadow casting mode: compact (default), off, or full (overrides ac2ams1.ini [track] track_shadows)")
+    ap.add_argument("--track-shadows", choices=("baked", "baked_and_cars", "off", "full"), default=None,
+                    help="AMS1 track shadow mode: baked (default), baked_and_cars, off, or full (overrides ac2ams1.ini [track] track_shadows)")
     args = ap.parse_args()
 
     import steam_paths
@@ -1190,12 +1743,19 @@ def main():
         args.mesh_coarsening = steam_paths.validate_mesh_coarsening(args.mesh_coarsening)
     except ValueError as exc:
         raise SystemExit("--mesh-coarsening: %s" % exc)
-    if args.strip_unused_gmt_data is None:
-        args.strip_unused_gmt_data = _cfg["strip_unused_gmt_data"]
     if args.track_shadows is None:
         args.track_shadows = _cfg["track_shadows"]
     else:
         args.track_shadows = steam_paths.validate_track_shadows(args.track_shadows)
+    raw_time = args.track_time if args.track_time is not None else args.hour
+    if raw_time is None:
+        args.track_time = _cfg["track_time"]
+    else:
+        try:
+            args.track_time = steam_paths.validate_track_time(raw_time)
+        except ValueError as exc:
+            raise SystemExit("--track-time: %s" % exc)
+    args.hour = args.track_time
 
     out_dir = os.path.abspath(args.out_dir)
     venue = os.path.basename(out_dir)
@@ -1231,6 +1791,7 @@ def main():
                 row["shadow"] = shadow_caster(
                     cur, cutouts, mode=args.track_shadows,
                     radius=row.get("radius", 0.0), tris=row.get("tris", 0),
+                    row=row,
                 )
                 row["shadow_receiver"] = is_shadow_receiver(cur, row, mode=args.track_shadows)
                 row["_meta"] = cur
@@ -1311,8 +1872,50 @@ def main():
         src_name_map=staged_to_src,
     )
 
+    # In baked and baked_and_cars modes, add live Dynamic Solid ShadowCasters
+    # for large overhead bridges / gantries hanging over the track surface so
+    # cars darken when driving under them. In baked mode (where road/ground has
+    # ShadowReceiver=False), also fill the remaining safe caster budget (up to
+    # 50 total) with near-track opaque buildings/structures so they cast
+    # dynamic shadows onto cars without touching the baked tarmac.
+    if args.track_shadows in ("baked", "baked_and_cars"):
+        apply_overhead_bridge_casters(
+            exported,
+            gmt_dir=gmt_dir,
+            aiw_path=aiw_src,
+            src_name_map=staged_to_src,
+        )
+    if args.track_shadows == "baked":
+        apply_near_track_structure_casters(
+            exported,
+            gmt_dir=gmt_dir,
+            aiw_path=aiw_src,
+            src_name_map=staged_to_src,
+        )
+
+    # Prioritize and cap static ShadowCaster and ShadowReceiver instances so
+    # gMotor 2.0's fixed shadow pool cannot overflow and wipe out car shadows.
+    shadow_budget = apply_shadow_caster_budget(
+        exported,
+        mode=args.track_shadows,
+        gmt_dir=gmt_dir,
+        aiw_path=aiw_src,
+        src_name_map=staged_to_src,
+    )
+    receiver_budget = apply_shadow_receiver_budget(
+        exported,
+        gmt_dir=gmt_dir,
+        aiw_path=aiw_src,
+        src_name_map=staged_to_src,
+    )
+
     skybox = stage_skybox(stage, args.install, venue_dir)
-    sx, sy, sz = sun_direction(out_dir)
+    import shadow_bake
+    sun_to, _elev, _azim, _raw = shadow_bake.sun_direction(
+        track_time=args.track_time,
+        latitude=steam_paths.DEFAULT_TRACK_LATITUDE,
+    )
+    sx, sy, sz = (-sun_to[0], -sun_to[1], -sun_to[2])
     max_shadow_range = 250.0 if args.track_shadows == "full" else 200.0
     lines = [SCN_HEADER.format(venue=venue, venue_dir=venue_dir, layout=layout,
                                mas_files=mas_files,
@@ -1365,8 +1968,7 @@ def main():
         if sc:
             # AMS1/rF1 requires 4-argument ShadowCaster with shadow map size
             # (width, height); 2-argument rF2 syntax crashes on shadow pass.
-            kind, size = sc
-            extra += " ShadowCaster=(Static, %s, %d, %d)" % (kind, size, size)
+            extra += " " + format_shadow_caster(sc)
             casters += 1
         lines.append("Instance=%s\n{\n  MeshFile=%s CollTarget=%s HATTarget=%s%s\n}\n"
                      % (name, row["gmt"], coll, hat, extra))
@@ -1375,7 +1977,8 @@ def main():
     write(os.path.join(lay_dir, layout + ".scn"), "\n".join(lines))
     write(os.path.join(lay_dir, layout + ".gdb"),
           GDB.format(venue=venue, venue_dir=venue_dir, layout=layout, km=lap_km,
-                     mi=lap_km * 0.621371, hour=args.hour))
+                     mi=lap_km * 0.621371, hour=args.track_time,
+                     latitude=steam_paths.DEFAULT_TRACK_LATITUDE))
     menu_images = stage_menu_images(args.preview, lay_dir, layout, args.texconv)
     if menu_images:
         print("  menu images %d (thumbnail and loading screen)" % menu_images)
@@ -1429,10 +2032,21 @@ def main():
         raise SystemExit("refusing to install: timing strips missing (%s). "
                          "Re-run the geometry stage." % ", ".join(missing))
 
+    trim_note = (
+        " (capped from %d)" % shadow_budget["candidates"]
+        if shadow_budget["dropped"]
+        else ""
+    )
+    rec_note = (
+        " (capped from %d)" % receiver_budget["candidates"]
+        if receiver_budget["dropped"]
+        else ""
+    )
     print("staged %s" % stage)
     print("  instances   %d  (%d collidable)" % (len(exported), phys))
-    print("  shadows     mode=%s, %d casters, %d receivers (MaxShadowRange=%.0fm)"
-          % (args.track_shadows, casters, receivers, max_shadow_range))
+    print("  shadows     mode=%s, %d casters%s, %d receivers%s (MaxShadowRange=%.0fm, time=%s @ lat=%.2fN)"
+          % (args.track_shadows, casters, trim_note, receivers, rec_note,
+             max_shadow_range, args.track_time, steam_paths.DEFAULT_TRACK_LATITUDE))
     print("  gmt files   %d" % n_gmt)
     print("  textures    %d" % n_tex)
     print("  waypoints   %s" % ("yes" if has_aiw else "MISSING"))
@@ -1463,17 +2077,9 @@ def main():
     if has_aiw and not args.minimal:
         stage_timing_gates(gmts, aiw)
 
-    if args.strip_unused_gmt_data:
-        collidable_gmts = {
-            row["gmt"].lower()
-            for row in exported
-            if (row.get("physical") and row["gmt"].lower() not in far_offroad)
-            or row.get("timing")
-        }
-        collidable_gmts.update({"xfinish.gmt", "xsector1.gmt", "xsector2.gmt",
-                                "xpitin.gmt", "xpitout.gmt"})
-    else:
-        collidable_gmts = None
+    collidable_gmts = gmt_face_keep_set(
+        exported, far_offroad=far_offroad, mode=args.track_shadows,
+    )
     offroad_gmts = {
         row["gmt"].lower()
         for row in exported
@@ -1483,15 +2089,36 @@ def main():
         print("  far terrain disabled %d unreachable off-road HAT instances (>%.0fm from AIW)"
               % (len(far_offroad), FAR_OFFROAD_AIW_DIST))
     empty_offroad = set()
+
+    def _pre_encrypt_stage(stage_root):
+        if args.track_shadows in ("baked", "baked_and_cars"):
+            bs = shadow_bake.bake_staged_shadows(
+                stage_root,
+                exported,
+                mode=args.track_shadows,
+                track_time=args.track_time,
+                latitude=steam_paths.DEFAULT_TRACK_LATITUDE,
+                cutouts=cutouts,
+                is_tree_fn=is_tree_or_grass_object,
+                aiw_path=aiw if has_aiw else None,
+            )
+            print("  baked shad  mode=%s, time=%s @ lat=%.2fN (sun elev=%.1fdeg, azim=%.1fdeg): "
+                  "%d casters -> %d/%d shadowed verts across %d receivers (%d subdivided, %d alpha maps)"
+                  % (bs["mode"], bs["track_time"], bs["latitude"], bs["sun_elev_deg"],
+                     bs["sun_azim_deg"], bs["casters"], bs["verts_shadowed"],
+                     bs["verts_total"], bs["receivers"], bs["subdivided_gmts"],
+                     bs["alpha_textures"]))
+
     from ams_crypt import encrypt_assets
     encrypted = encrypt_assets(
         stage,
         mesh_coarsening=args.mesh_coarsening,
         collidable_gmts=collidable_gmts,
-        drop_flat_tangents=bool(args.strip_unused_gmt_data),
+        drop_flat_tangents=True,
         max_face_span_gmts=offroad_gmts,
         max_face_span=MAX_TERRAIN_HAT_SPAN,
         empty_face_gmts=empty_offroad,
+        pre_encrypt_hook=_pre_encrypt_stage,
     )
     if empty_offroad:
         disabled = disable_empty_hat_instances(
@@ -1500,11 +2127,11 @@ def main():
         if disabled:
             print("  hat trim    disabled %d empty far-terrain HAT instances (>%.0fm tris)"
                   % (disabled, MAX_TERRAIN_HAT_SPAN))
-    if collidable_gmts is not None:
-        print("  encrypted   %d GMT/DDS assets for AMS1 (stripped unused faces on %d visual GMTs + flat-normal tangents)"
-              % (encrypted, max(0, n_gmt - len(collidable_gmts - {"xpitin.gmt", "xpitout.gmt"}))))
-    else:
-        print("  encrypted   %d GMT/DDS assets for AMS1 (unused GMT data stripping disabled)" % encrypted)
+    visual_stripped = max(
+        0, n_gmt - len(collidable_gmts - {"xpitin.gmt", "xpitout.gmt", "skyboxi.gmt"})
+    )
+    print("  encrypted   %d GMT/DDS assets for AMS1 (stripped unused faces on %d visual GMTs + flat-normal tangents)"
+          % (encrypted, visual_stripped))
 
     eff_ini = os.path.join(out_dir, steam_paths.INI_NAME)
     if os.path.isfile(eff_ini):

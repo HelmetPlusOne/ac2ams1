@@ -122,3 +122,29 @@ loads and drives normally, then crashes with `0xc0000005` at `AMS.exe+0x0000b552
 inside `VidMan::Post()` when exiting to the menu. `finalize_track.py` now caps
 `Instance=` names to 31 characters via `instance_identifier()` while keeping
 `MeshFile=` filenames intact, and `verify_install.py` checks the limit.
+
+## AMS1 lighting, shaders, and baked/dynamic shadows
+
+Verified directly against AMS1's `GameData\Shared\coreshaders.mas` (`PS20_BLINNDIFFUSE.PSH`,
+`PS20_BLINNBUMPSPECMAP.PSH`, `PS20_BLINNBUMPSPECMAPCUSTOM.PSH`, `PS20_RZBLINNBUMPSPECMAP.PSH`,
+`VS11_SHADOWDRAW.VSH`, `VS11_SHADOWPROJECT.VSH`) and stock AMS1 tracks (`Caruaru.scn`, 219 `.gdb`s):
+
+- All three AMS1 track shaders emitted by `gmt_rf1.py` (`L2DIFFUSET0`, `L2BUMPSPECMAPT0`,
+  `L2BUMPSPECMAPT0MULT1CUSTOM`) multiply final surface color by vertex color `TVertex.dcolor`
+  (`Input.Color.rgb`), allowing baked static sun shadows (`shadow_bake.py`) to work natively across
+  all track materials (including two-stage tiled roads) with zero runtime FPS cost.
+- `L2BUMPSPECMAPT0` and `L2BUMPSPECMAPT0MULT1CUSTOM` apply `DIFFUSE_LIGHTING_SCALE = 2.0`, so
+  AMS1 keeps its calibrated `115` albedo caps (`surface_albedo`, `cutout_albedo`, `ground_albedo`)
+  and `tree_albedo=0` default, and retains `Light=FDirect01` in `.scn` (driven dynamically by `.gdb`
+  `Latitude = 50.44`, `NorthDirection = 270`, `RaceDate = July 1`, and `track_time`).
+- `finalize_track.py` converts staged GMTs to unencrypted AMS1/rF1 v2.20 first, runs
+  `shadow_bake.bake_staged_shadows()` on the unencrypted GMTs and DDS alpha maps (with selective
+  budgeted mesh subdivision and global-index 32-byte `FaceData` rebuild when retained), and then
+  encrypts all GMT/DDS assets via `ams_crypt.encrypt_assets()`.
+- `track_shadows=baked` (default) bakes all trackside shadows (including bridges) into vertex
+  colors, sets `ShadowReceiver=False` on road/ground (stripping visual road `FaceData`/`NormalData`),
+  and assigns live `ShadowCaster=(Dynamic, Solid, 64, 64)` to overhead bridges/gantries (`<= 30`,
+  prioritized first) and near-track opaque buildings/structures (`<= 50` total) so cars darken
+  dynamically without touching baked tarmac. `track_shadows=baked_and_cars` additionally sets
+  `ShadowReceiver=True` on road/ground (`<= 220`, keeping road `FaceData`) for live car shadows on
+  the road and skips live overhead bridge casters (`<= 30`) from static baking.
