@@ -10,6 +10,9 @@ Converted tracks are automatically installed into the `out\` folder next to `ac2
 
 ### TBD
 
+- **Grouped per-line CLI config printout & effective INI export**: Prints each applied setting on its own line grouped by source (`(from CLI)`, `(from INI)`, `(defaults)`) with `(default)` markers, and copies the effective `ac2ams1.ini` into each converted track folder (`out\<track>\ac2ams1.ini`).
+- **Tree & bush foliage brightness (`tree_brightness`, `tree_albedo`)**: Added `[track] tree_brightness` (`0.1`–`3.0`, default `1.0` disabled) and `tree_albedo` (`0`–`255`, default `0` disabled) in `ac2ams1.ini` and CLI to adjust detected `ksTree` and cutout/`ksGrass` tree/bush textures without affecting default output, grass cards, fences, or crowds.
+- **Tarmac road surface brightening (`road_brightness`, `preserve_road_brightness`, `road_albedo`)**: Added `[track] road_brightness` (`0.1`–`10.0`, default `1.0` disabled), `preserve_road_brightness` (`true` default; bakes excess AC road `ksDiffuse`/`ksAmbient` lift above `1.0` into two-stage road `_base.dds` instead of clamping), and `road_albedo` (`0`–`255`, default `0` disabled) in `ac2ams1.ini` and CLI.
 - **Configurable texture albedo caps (`surface_albedo`, `cutout_albedo`, `ground_albedo`)**: Added `[track]` `surface_albedo`, `cutout_albedo`, and `ground_albedo` (`1`–`255`, default `115`) in `ac2ams1.ini` and CLI, passing values unmodified to baking and material capping while keeping default output unchanged.
 
 ### 6 Dec 2026

@@ -1506,6 +1506,10 @@ def main():
     else:
         print("  encrypted   %d GMT/DDS assets for AMS1 (unused GMT data stripping disabled)" % encrypted)
 
+    eff_ini = os.path.join(out_dir, steam_paths.INI_NAME)
+    if os.path.isfile(eff_ini):
+        shutil.copy2(eff_ini, os.path.join(stage, steam_paths.INI_NAME))
+
     if args.install:
         try:
             dest = install_location(stage, args.install, venue_dir)
