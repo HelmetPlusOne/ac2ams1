@@ -8,7 +8,9 @@ Converted tracks are automatically installed into the `out\` folder next to `ac2
 
 ## Changelog
 
-### TBD
+### 9 Dec 2026
+
+- **Grass card brightness & green two-stage lawn albedo matching (`grass_brightness`)**: Only applies `GRASS_CARD_DIM` (`0.25x`) in `blender_stage.py` when the track actually has CSP `grass_fx` green ground dimmed by `GRASS_GROUND_DIM` (`0.30x`), preventing dark grass cards from sitting on undimmed lawns (e.g. `ks_silverstone1967`). Added `[track] grass_brightness` (`0.1`–`3.0`, default `1.0`, CLI `--grass-brightness`) to tune grass-card cutout textures independently, and extended `ground_albedo` in `bake_layers.py` to cap overly bright green two-stage lawns not already dimmed by `grass_fx`.
 
 - **Baked static shadows (`baked` / `baked_and_cars`), dynamic car shadows, `track_time`, selective subdivision, and automatic GMT stripping**:
   - Replaced `compact` with `[track] track_shadows=baked` (default) and `baked_and_cars` alongside `off` and `full`, and removed `[track] strip_unused_gmt_data` (GMT `FaceData`/`NormalData` retention is now inferred automatically from `track_shadows`, with flat-normal/flat-spec cutout tangent stripping always active).

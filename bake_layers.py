@@ -525,6 +525,7 @@ ROAD_ALBEDO = 0.0       # minimum target sRGB albedo for tarmac roads (0 = off)
 ROAD_ALBEDO_MAX_GAIN = 8.0  # safety cap when lifting very dark roads to floor
 TREE_BRIGHTNESS = 1.0   # tree/bush foliage texture RGB multiplier (1.0 = unmodified)
 TREE_ALBEDO = 0.0       # max sRGB albedo cap for tree/bush foliage (0 = off)
+GRASS_BRIGHTNESS = 1.0  # grass card texture RGB multiplier (1.0 = default GRASS_CARD_TEXTURE)
 
 _TREE_FOLIAGE_TOKENS = (
     "tree", "bush", "shrub", "foliage", "leaf", "leaves", "branch",
@@ -648,6 +649,38 @@ def tree_foliage_scale(lum, tree_brightness=TREE_BRIGHTNESS,
         cap_scale = max(0.15, float(tree_albedo) / float(lum))
     total = cap_scale * float(tree_brightness)
     return 1.0 if abs(total - 1.0) < 1e-4 else total
+
+
+def grass_card_scale(grass_brightness=GRASS_BRIGHTNESS):
+    """Compute final RGB scale for a grass-card cut-out texture."""
+    return max(0.05, min(3.0, GRASS_CARD_TEXTURE * float(grass_brightness)))
+
+
+def is_green_two_stage_ground(row, rgb):
+    """Return True when ``row`` is a flat green two-stage grass/lawn terrain
+    that is not already dimmed by CSP GrassFX.
+    """
+    if not row or not row.get("render", True):
+        return False
+    if not row.get("two_stage"):
+        return False
+    if (row.get("decal") or row.get("backdrop") or row.get("under_rubber")
+            or row.get("alpha_test") or row.get("transparent")
+            or row.get("grass_fx") or is_road_tarmac(row)):
+        return False
+    if float(row.get("flatness", 0.0)) <= 0.5:
+        return False
+    if not rgb or len(rgb) < 3 or float(rgb[1]) <= max(float(rgb[0]), float(rgb[2])):
+        return False
+    return True
+
+
+def ground_two_stage_cap_scale(eff_lum, ground_albedo=GROUND_ALBEDO):
+    """Return RGB darken scale (0.15..1.0) to cap a green two-stage lawn at ``ground_albedo``."""
+    if ground_albedo <= 0.0 or eff_lum is None or eff_lum <= ground_albedo:
+        return 1.0
+    cap = max(0.15, min(1.0, float(ground_albedo) / float(eff_lum)))
+    return round(cap * 20) / 20.0 if cap < 0.95 else 1.0
 
 
 def albedo_caps(drawn, lums, p90, cutouts,
@@ -1378,6 +1411,8 @@ def main():
                     help="minimum target sRGB albedo [0..255] for tarmac roads (default 0 disabled)")
     ap.add_argument("--tree-brightness", type=float, default=TREE_BRIGHTNESS,
                     help="tree/bush foliage texture RGB multiplier [0.1..3.0] (default 1.0)")
+    ap.add_argument("--grass-brightness", type=float, default=GRASS_BRIGHTNESS,
+                    help="grass card texture RGB multiplier [0.1..3.0] (default 1.0)")
     ap.add_argument("--tree-albedo", type=float, default=TREE_ALBEDO,
                     help="max sRGB albedo [0..255] for tree/bush foliage (default 0 disabled)")
     args = ap.parse_args()
@@ -1954,7 +1989,7 @@ def main():
     def card_scale(k):
         row = drawn.get(k)
         if is_grass_card(row):
-            return GRASS_CARD_TEXTURE
+            return grass_card_scale(args.grass_brightness)
         if tree_active and is_tree_foliage(row):
             if args.tree_albedo > 0.0:
                 return tree_foliage_scale(
@@ -2064,6 +2099,45 @@ def main():
               "%d copies" % (len(dim), len([v for v in dimmed.values() if v])))
         for k, scale in sorted(dim.items(), key=lambda kv: kv[1])[:12]:
             print("   %-28s x%.2f  (albedo %s)" % (k[:28], scale, lums.get(k)))
+
+    # Cap overly bright green two-stage lawns (not already dimmed by CSP
+    # GrassFX) using ground_albedo, accounting for two-stage 2x detail modulation.
+    green_ground_adjusted = 0
+    green_ground_bases = set()
+    for nm, m in sorted(drawn.items()):
+        if not is_green_two_stage_ground(m, rgbs.get(nm)):
+            continue
+        ts = two_stage.get(nm)
+        if not ts or not ts.get("base") or ts["base"] in green_ground_bases:
+            continue
+        path = os.path.join(tex_dir, ts["base"])
+        sz = dds_size(path)
+        img = to_rgba(path, tmp, sz[0], sz[1]) if sz else None
+        if img is None:
+            continue
+        eff_lum = float(img[:, :, :3].mean()) * 255.0
+        det_name = ts.get("detail")
+        det_path = os.path.join(tex_dir, det_name) if det_name else None
+        if det_path and os.path.exists(det_path):
+            dsz = dds_size(det_path)
+            dimg = (to_rgba(det_path, tmp, min(dsz[0], 256), min(dsz[1], 256))
+                    if dsz else None)
+            if dimg is not None:
+                eff_lum *= max(2.0 * float(dimg[:, :, :3].mean()), 0.1)
+        scale = ground_two_stage_cap_scale(eff_lum, args.ground_albedo)
+        if scale >= 1.0:
+            continue
+        alpha = img[:, :, 3] if float(img[:, :, 3].std()) > 0.01 else None
+        if write_dds(os.path.splitext(ts["base"])[0],
+                     np.clip(img[:, :, :3] * scale, 0.0, 1.0), alpha,
+                     tex_dir, tmp, args.texconv):
+            green_ground_bases.add(ts["base"])
+            green_ground_adjusted += 1
+            print("   %-24s green ground base x%.2f (eff albedo %.1f -> %.0f)"
+                  % (nm[:24], scale, eff_lum, args.ground_albedo))
+    if green_ground_adjusted:
+        print("green two-stage lawns capped to ground_albedo=%g: %d material(s)"
+              % (args.ground_albedo, green_ground_adjusted))
 
     # Optional tarmac road surface brightening (road_albedo floor and/or
     # road_brightness multiplier). Disabled at defaults (1.0 / 0.0) so default

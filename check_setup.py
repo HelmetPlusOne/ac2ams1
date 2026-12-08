@@ -139,7 +139,7 @@ def check(track_dir=None, layout=None, blender=None, install=None,
           mesh_coarsening=None,
           track_shadows=None, track_time=None, aiw_narrow_mode=None,
           road_brightness=None, preserve_road_brightness=None,
-          tree_brightness=None, surface_albedo=None, cutout_albedo=None,
+          tree_brightness=None, grass_brightness=None, surface_albedo=None, cutout_albedo=None,
           ground_albedo=None, road_albedo=None, tree_albedo=None):
     """Print one line per check; True when nothing is missing."""
     import steam_paths
@@ -199,6 +199,7 @@ def check(track_dir=None, layout=None, blender=None, install=None,
             ("road_brightness", road_brightness),
             ("preserve_road_brightness", preserve_road_brightness),
             ("tree_brightness", tree_brightness),
+            ("grass_brightness", grass_brightness),
             ("surface_albedo", surface_albedo),
             ("cutout_albedo", cutout_albedo),
             ("ground_albedo", ground_albedo),
