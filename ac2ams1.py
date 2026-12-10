@@ -4,8 +4,10 @@ Supports both command-line invocation and Windows Explorer drag-and-drop:
 
     ac2ams1.exe "<AC track folder or zip>"              (drag-and-drop or direct path)
     ac2ams1.exe "<tracks.txt>"                          (drag-and-drop batch list)
+    ac2ams1.exe "<replay.Vcr>"                          (drag-and-drop AMS1 replay -> .AIW)
     ac2ams1.exe build_track "<AC track>" [options...]
     ac2ams1.exe convert_multiple_tracks "<tracks.txt>"
+    ac2ams1.exe vcr_aiw "<replay.Vcr>" [options...]
 """
 import importlib
 import multiprocessing
@@ -25,6 +27,9 @@ COMMANDS = {
     "check_setup.py": "check_setup",
     "verify_install": "verify_install",
     "verify_install.py": "verify_install",
+    "vcr_aiw": "vcr_aiw",
+    "vcr_aiw.py": "vcr_aiw",
+    "vcr": "vcr_aiw",
 }
 
 STAGES = {
@@ -39,6 +44,7 @@ STAGES = {
     "check_setup": "check_setup",
     "verify_install": "verify_install",
     "track_zip": "track_zip",
+    "vcr_aiw": "vcr_aiw",
 }
 
 
@@ -47,11 +53,13 @@ def print_usage(prog):
         "AC to Automobilista 1 standalone converter\n"
         "\n"
         "Usage:\n"
-        "  Drag and drop an AC track folder, track .zip, or tracks .txt list onto %s\n"
+        "  Drag and drop an AC track folder, track .zip, tracks .txt list, or AMS1 .Vcr replay onto %s\n"
         "\n"
         "  %s <track_dir_or_zip> [build_track options...]\n"
+        "  %s <replay.Vcr> [vcr_aiw options...]\n"
         "  %s build_track <track_dir_or_zip> [build_track options...]\n"
         "  %s convert_multiple_tracks <tracks.txt>\n"
+        "  %s vcr_aiw <replay.Vcr> [--out <output.AIW>] [--slot <N>]\n"
         "  %s check_setup [track_dir] [options...]\n"
         "  %s verify_install <installed_dir> <work_dir>\n"
         "\n"
@@ -60,13 +68,15 @@ def print_usage(prog):
         "      Convert a single AC track and install it into dist\\out.\n"
         "  convert_multiple_tracks (alias: batch, convert_multiple_tracks.py)\n"
         "      Batch-convert tracks listed as <path>;<layout> per line into dist\\out.\n"
+        "  vcr_aiw (alias: vcr, vcr_aiw.py)\n"
+        "      Generate an AMS1 .AIW file from an AMS1 .Vcr replay and its track geometry.\n"
         "  check_setup\n"
         "      Verify bundled tools and track setup.\n"
         "  verify_install\n"
         "      Verify an installed AMS1 track against its working directory.\n"
         "\n"
         "Run '%s <command> --help' for command-specific options."
-        % (prog, prog, prog, prog, prog, prog, prog)
+        % (prog, prog, prog, prog, prog, prog, prog, prog, prog)
     )
 
 
@@ -170,8 +180,15 @@ def _is_track_path(path):
     return os.path.isfile(path) and path.lower().endswith(".zip")
 
 
+def _is_vcr_path(path):
+    return os.path.isfile(path) and path.lower().endswith(".vcr")
+
+
 def _run_dropped_target(prog, target, extra_args):
-    """Run conversion for a single dropped path (directory, .zip, or .txt batch list)."""
+    """Run conversion for a single dropped path (directory, .zip, .vcr, or .txt batch list)."""
+    if _is_vcr_path(target):
+        return _dispatch("vcr_aiw", "%s vcr_aiw" % prog, [target] + list(extra_args))
+
     if os.path.isfile(target) and target.lower().endswith(".txt") and not extra_args:
         return _dispatch("convert_multiple_tracks", "%s convert_multiple_tracks" % prog, [target])
 
@@ -191,8 +208,8 @@ def _run_dropped_target(prog, target, extra_args):
 
 
 def _handle_direct_paths(prog, raw):
-    """Handle one or more dropped track folders / zips / batch .txt files."""
-    if len(raw) > 1 and all(_is_track_path(p) for p in raw):
+    """Handle one or more dropped track folders / zips / .vcr replays / batch .txt files."""
+    if len(raw) > 1 and all(_is_track_path(p) or _is_vcr_path(p) for p in raw):
         rc = 0
         total = len(raw)
         for index, target in enumerate(raw, 1):
@@ -234,7 +251,7 @@ def main(argv=None):
         mod_name = COMMANDS[key]
         return _dispatch(mod_name, "%s %s" % (prog, cmd), raw[1:])
 
-    if _is_track_path(cmd) or (os.path.isfile(cmd) and cmd.lower().endswith(".txt")):
+    if _is_track_path(cmd) or _is_vcr_path(cmd) or (os.path.isfile(cmd) and cmd.lower().endswith(".txt")):
         code = 1
         try:
             code = _handle_direct_paths(prog, raw)

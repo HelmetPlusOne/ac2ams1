@@ -57,6 +57,7 @@ HIDDEN_IMPORTS = (
     "steam_paths",
     "track_slice",
     "track_zip",
+    "vcr_aiw",
     "verify_install",
 )
 
