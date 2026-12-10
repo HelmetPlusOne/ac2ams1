@@ -1097,7 +1097,9 @@ def bake_staged_shadows(stage_dir, exported, mode="baked",
                         shadow_darkness=SHADOW_DARKNESS,
                         max_added_verts=SUBDIVIDE_MAX_ADDED_VERTS,
                         offtrack_max_dist=SUBDIVIDE_OFFTRACK_MAX_DIST,
-                        aiw_path=None):
+                        aiw_path=None,
+                        gmt_subdir="gmt",
+                        maps_dir=None):
     """Bake static sun shadows into staged unencrypted AMS1/rF1 GMT ``TVertex.dcolor`` in-place.
 
     Must run BEFORE ``ams_crypt.encrypt_assets()`` while staged GMTs and DDS
@@ -1128,8 +1130,8 @@ def bake_staged_shadows(stage_dir, exported, mode="baked",
         import finalize_track
         is_tree_fn = finalize_track.is_tree_or_grass_object
 
-    gmt_dir = os.path.join(stage_dir, "gmt")
-    maps_dir = os.path.join(stage_dir, "maps")
+    gmt_dir = os.path.join(stage_dir, gmt_subdir or "gmt")
+    maps_dir = maps_dir or os.path.join(stage_dir, "maps")
     if not os.path.isdir(gmt_dir):
         return stats
 

@@ -288,6 +288,19 @@ def main():
     ap.add_argument("--blender", default=None)
     ap.add_argument("--layout", default=None,
                     help="for a multi-layout track: the part after models_ in models_<layout>.ini")
+    ap.add_argument("--slices", type=int, default=None,
+                    help="slice an AC track (open or closed) into N consecutive point-to-point stages inside one AMS1 venue folder")
+    ap.add_argument("--track-split-distance-km", "--track-split-distance",
+                    "--split-distance", "--slice-length",
+                    dest="track_split_distance_km", type=str, default=None,
+                    help="target split distance in km, 'auto' (default: auto-split oversized point-to-point tracks only; closed circuits stay unsplit unless an explicit km or --slices is given), or 0 (disabled = full track); overrides ac2ams1.ini [track] track_split_distance_km")
+    ap.add_argument("--track-split-crop-distance-m", "--slice-radius",
+                    dest="track_split_crop_distance_m", type=float, default=None,
+                    help="lateral corridor cropping distance in metres when slicing (default 400; overrides ac2ams1.ini [track] track_split_crop_distance_m)")
+    ap.add_argument("--slice-lead-pad", type=float, default=200.0,
+                    help="longitudinal geometry padding before each slice start in metres (default 200)")
+    ap.add_argument("--slice-tail-pad", type=float, default=250.0,
+                    help="longitudinal geometry padding after each slice finish in metres (default 250)")
     ap.add_argument("--skip-geometry", action="store_true",
                     help="reuse the meshes already exported")
     ap.add_argument("--jobs", type=int, default=default_jobs(),
@@ -411,6 +424,24 @@ def main():
             args.tree_albedo = steam_paths.validate_tree_albedo(args.tree_albedo)
         except ValueError as exc:
             raise SystemExit("--tree-albedo: %s" % exc)
+    if args.track_split_distance_km is None:
+        args.track_split_distance_km = config["track_split_distance_km"]
+    else:
+        try:
+            args.track_split_distance_km = steam_paths.validate_track_split_distance_km(
+                args.track_split_distance_km
+            )
+        except ValueError as exc:
+            raise SystemExit("--track-split-distance-km: %s" % exc)
+    if args.track_split_crop_distance_m is None:
+        args.track_split_crop_distance_m = config["track_split_crop_distance_m"]
+    else:
+        try:
+            args.track_split_crop_distance_m = steam_paths.validate_track_split_crop_distance_m(
+                args.track_split_crop_distance_m
+            )
+        except ValueError as exc:
+            raise SystemExit("--track-split-crop-distance-m: %s" % exc)
 
     if not args.blender:
         args.blender = steam_paths.BLENDER
@@ -463,7 +494,9 @@ def main():
                              cutout_albedo=args.cutout_albedo,
                              ground_albedo=args.ground_albedo,
                              road_albedo=args.road_albedo,
-                             tree_albedo=args.tree_albedo):
+                             tree_albedo=args.tree_albedo,
+                             track_split_distance_km=args.track_split_distance_km,
+                             track_split_crop_distance_m=args.track_split_crop_distance_m):
         raise SystemExit(1)
     print("\nconverting %s" % track)
 
@@ -502,6 +535,234 @@ def main():
                   "--grass-brightness", repr(args.grass_brightness),
                   "--tree-albedo", repr(args.tree_albedo),
                   "--texconv", steam_paths.TEXCONV, "--jobs", str(args.jobs)))
+
+    explicit_slices = args.slices is not None
+    auto_split = (not explicit_slices and args.track_split_distance_km == "auto")
+    fixed_split_km = (
+        float(args.track_split_distance_km)
+        if isinstance(args.track_split_distance_km, (int, float))
+        and args.track_split_distance_km > 0.0
+        else 0.0
+    )
+    use_slicing = explicit_slices or auto_split or (fixed_split_km > 0.0)
+    slices = None
+    fast_lane_pts = None
+    if use_slicing:
+        import convert_track
+        import finalize_track
+        import make_aiw
+        import track_slice
+
+        _paths, layout_root, _warn = convert_track.layout_files(args.track_dir, args.layout)
+        fast_lane_pts = make_aiw.read_fast_lane(layout_root)
+        if not fast_lane_pts:
+            if explicit_slices:
+                raise SystemExit("cannot slice %s: ai/fast_lane.ai is missing or empty" % track)
+            print("\nnote: track_split_distance_km=%s skipped (ai/fast_lane.ai missing); converting full track"
+                  % steam_paths.format_ini_value(args.track_split_distance_km))
+            use_slicing = False
+        elif auto_split:
+            auto_info = track_slice.estimate_auto_slices(
+                os.path.join(out, "material_map.json"),
+                fast_lane_pts,
+                lead_pad=args.slice_lead_pad,
+                tail_pad=args.slice_tail_pad,
+                mesh_coarsening=args.mesh_coarsening,
+            )
+            if auto_info["num_slices"] <= 1:
+                if auto_info.get("is_closed"):
+                    print("\nnote: track_split_distance_km=auto -> closed circuit; keeping full track unsplit "
+                          "(set an explicit track_split_distance_km or --slices to split closed circuits)")
+                else:
+                    print("\nnote: track_split_distance_km=auto -> full track fits safely in AMS1 "
+                          "(%.2fM active tris, ~%.0f MB mesh)"
+                          % (auto_info["active_tris"] / 1_000_000.0, auto_info["est_mesh_mb"]))
+                use_slicing = False
+            else:
+                print("\nnote: track_split_distance_km=auto -> track mesh is large "
+                      "(%.2fM active tris, ~%.0f MB); auto-splitting into %d point-to-point stages "
+                      "(~%.2fM tris, ~%.0f MB/part)"
+                      % (auto_info["active_tris"] / 1_000_000.0, auto_info["est_mesh_mb"],
+                         auto_info["num_slices"], auto_info["est_part_tris"] / 1_000_000.0,
+                         auto_info["est_part_mesh_mb"]))
+                slices = track_slice.plan_slices(
+                    fast_lane_pts,
+                    num_slices=auto_info["num_slices"],
+                    lat_radius=args.track_split_crop_distance_m,
+                    lead_pad=args.slice_lead_pad,
+                    tail_pad=args.slice_tail_pad,
+                    track_name=track,
+                )
+        elif not explicit_slices:
+            import numpy as np
+            pts_arr = np.asarray(fast_lane_pts, dtype=np.float64)
+            gap_se = float(((pts_arr[-1, 0] - pts_arr[0, 0]) ** 2
+                            + (pts_arr[-1, 2] - pts_arr[0, 2]) ** 2) ** 0.5) if len(pts_arr) >= 2 else 0.0
+            if gap_se <= track_slice.OPEN_STAGE_GAP and gap_se > 1e-3 and len(pts_arr) >= 2:
+                pts_eval = np.vstack((pts_arr, pts_arr[0:1]))
+            else:
+                pts_eval = pts_arr
+            total_len_m = float(track_slice._cum_arc_length(pts_eval)[-1]) if len(pts_eval) >= 2 else 0.0
+            split_len_m = fixed_split_km * 1000.0
+            if total_len_m <= split_len_m:
+                print("\nnote: track_split_distance_km=%.2f km skipped (track length %.2f km <= track_split_distance_km); converting full track"
+                      % (fixed_split_km, total_len_m / 1000.0))
+                use_slicing = False
+            else:
+                slices = track_slice.plan_slices(
+                    fast_lane_pts,
+                    slice_length_m=split_len_m,
+                    lat_radius=args.track_split_crop_distance_m,
+                    lead_pad=args.slice_lead_pad,
+                    tail_pad=args.slice_tail_pad,
+                    track_name=track,
+                )
+        else:
+            slices = track_slice.plan_slices(
+                fast_lane_pts,
+                num_slices=args.slices,
+                lat_radius=args.track_split_crop_distance_m,
+                lead_pad=args.slice_lead_pad,
+                tail_pad=args.slice_tail_pad,
+                track_name=track,
+            )
+
+    if use_slicing and slices:
+        venue_dir = finalize_track.venue_dir_name(track)
+        slices_root = os.path.join(out, "slices")
+        os.makedirs(slices_root, exist_ok=True)
+        stage_dir = os.path.join(out, "ams1", venue_dir)
+
+        print("\nslicing %s into %d point-to-point stages (corridor r=%.0fm, pad=-%.0f/+%.0fm):"
+              % (track, len(slices), args.track_split_crop_distance_m, args.slice_lead_pad, args.slice_tail_pad))
+        slice_entries = []
+        for s in slices:
+            k = s["slice_index"]
+            sdir = os.path.join(slices_root, "p%d" % k)
+            os.makedirs(sdir, exist_ok=True)
+            spec_path = os.path.join(sdir, "slice_spec.json")
+            with open(spec_path, "w", encoding="utf-8") as sf:
+                json.dump(s, sf, indent=1)
+            preview_path = os.path.join(sdir, "preview.png")
+            track_slice.render_slice_preview_png(fast_lane_pts, s["ai_pts_ac"], preview_path)
+            print("   Part %d/%d: %-16s  [%.0f .. %.0f m]  (%.2f km)  -> %s"
+                  % (k, len(slices), s["layout_id"], s["s_start"], s["s_end"],
+                     s["stage_length_m"] / 1000.0, s["gmt_subdir"]))
+            slice_entries.append({
+                "slice_index": k,
+                "layout_id": s["layout_id"],
+                "display_name": s["display_name"],
+                "gmt_subdir": s["gmt_subdir"],
+                "s_start": s["s_start"],
+                "s_end": s["s_end"],
+                "stage_length_m": s["stage_length_m"],
+                "dir": sdir,
+                "spec": spec_path,
+                "preview": preview_path,
+            })
+
+        manifest_path = os.path.join(out, "slices_manifest.json")
+        with open(manifest_path, "w", encoding="utf-8") as mf:
+            json.dump({
+                "track": track,
+                "venue_dir": venue_dir,
+                "slice_count": len(slices),
+                "lat_radius": float(args.track_split_crop_distance_m),
+                "lead_pad": float(args.slice_lead_pad),
+                "tail_pad": float(args.slice_tail_pad),
+                "slices": [
+                    {kk: vv for kk, vv in e.items() if kk not in ("dir", "spec", "preview")}
+                    for e in slice_entries
+                ],
+            }, mf, indent=1)
+
+        steam_paths.write_effective_config(
+            os.path.join(out, steam_paths.INI_NAME),
+            {k: getattr(args, k) for k in steam_paths.TRACK_CONFIG_DEFAULTS},
+        )
+
+        cam_max_dist = max(350.0, float(args.track_split_crop_distance_m))
+        for idx, entry in enumerate(slice_entries):
+            k = entry["slice_index"]
+            n_tot = len(slice_entries)
+            sdir = entry["dir"]
+            lid = entry["layout_id"]
+            aiw_out = os.path.join(sdir, lid + ".AIW")
+            cam_out = os.path.join(sdir, lid + ".cam")
+            sectors_out = os.path.join(sdir, "sectors.json")
+            gmt_dir = os.path.join(sdir, "gmt")
+            record = os.path.join(gmt_dir, "exported.json")
+
+            step(4, "waypoints, grid and pit lane [Part %d/%d]" % (k, n_tot))
+            run(stage_cmd("make_aiw.py", args.track_dir, aiw_out,
+                          "--narrow-mode", args.aiw_narrow_mode,
+                          "--slice", entry["spec"], *lay))
+
+            step(5, "trackside cameras [Part %d/%d]" % (k, n_tot))
+            run(stage_cmd("make_cam.py", args.track_dir, cam_out,
+                          "--aiw", aiw_out,
+                          "--max-cam-dist", repr(cam_max_dist), *lay))
+
+            step(6, "geometry [Part %d/%d]" % (k, n_tot))
+            if args.skip_geometry and os.path.isdir(gmt_dir):
+                print("   reusing existing meshes")
+                log = ""
+            else:
+                if os.path.isdir(gmt_dir):
+                    shutil.rmtree(gmt_dir)
+                log = blender_stage(
+                    [args.blender, "--background", "--factory-startup", "--python",
+                     steam_paths.BLENDER_STAGE, "--", os.path.join(out, "material_map.json")],
+                    ["--diffuse", args.diffuse, "--ambient", args.ambient, "--gain", args.gain,
+                     "--coarsening", repr(args.mesh_coarsening),
+                     "--surface-albedo", repr(args.surface_albedo),
+                     "--cutout-albedo", repr(args.cutout_albedo),
+                     "--corridor", entry["spec"],
+                     "--sectors", sectors_out],
+                    gmt_dir, args.jobs)
+            try:
+                exported = json.load(open(record))
+            except Exception:
+                exported = []
+            if not exported:
+                print(log[-2500:] if not args.skip_geometry else "")
+                raise SystemExit("geometry stage produced nothing for Part %d; see the output above" % k)
+            print("   %d meshes exported" % len(exported))
+
+            step(7, "scene, database and stage [Part %d/%d]" % (k, n_tot))
+            is_first = (idx == 0)
+            is_last = (idx == n_tot - 1)
+            cmd = stage_cmd("finalize_track.py", out, "--track-time", args.track_time,
+                            "--ambient", args.scene_ambient,
+                            "--road-smoothness", repr(args.road_smoothness),
+                            ("--use-default-road-bump-amp"
+                             if args.use_default_road_bump_amp
+                             else "--no-use-default-road-bump-amp"),
+                            "--mesh-coarsening", repr(args.mesh_coarsening),
+                            "--track-shadows", args.track_shadows,
+                            "--layout-id", lid,
+                            "--venue-name", entry["display_name"],
+                            "--venue-dir", venue_dir,
+                            "--gmt-subdir", entry["gmt_subdir"],
+                            "--gmt-dir", gmt_dir,
+                            "--aiw-path", aiw_out,
+                            "--cam-path", cam_out,
+                            "--stage-dir", stage_dir,
+                            "--length-km", "%.4f" % (entry["stage_length_m"] / 1000.0),
+                            "--preview", entry["preview"],
+                            "--texconv", steam_paths.TEXCONV)
+            if not is_first:
+                cmd += ["--no-clean-stage", "--skip-maps"]
+            if is_last and args.install:
+                cmd += ["--install", args.install]
+            run(cmd)
+
+        if WARNINGS:
+            print("\n%d warning(s) -- read these before loading the track:" % len(set(WARNINGS)))
+            for w in dict.fromkeys(WARNINGS):
+                print("   " + w[:200])
+        print("\n%s ready (%d sliced parts in %s)" % (track, len(slice_entries), venue_dir))
+        return
 
     step(4, "waypoints, grid and pit lane")
     run(stage_cmd("make_aiw.py", args.track_dir, os.path.join(out, track + ".AIW"),

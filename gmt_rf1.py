@@ -924,69 +924,84 @@ def make_minimal_rf1_gmt(name="skyboxi", texture="_invisible.dds"):
     )
 
 
-def make_quad_rf1_gmt(name, corners, texture="_invisible.dds"):
-    """Build a valid double-sided 4-triangle (8-vertex) AMS1/rF1 GMT v2.20 quad."""
-    xs = [c[0] for c in corners]
-    ys = [c[1] for c in corners]
-    zs = [c[2] for c in corners]
+def make_mesh_rf1_gmt(name, verts, vnorms, uvs, tris,
+                      texture="_invisible.dds", mat_name=None,
+                      include_faces=True,
+                      diffuse=(1.0, 1.0, 1.0, 1.0),
+                      ambient=(1.0, 1.0, 1.0, 1.0),
+                      lod_out=2000.0):
+    """Build a valid single-material AMS1/rF1 GMT v2.20 binary from arbitrary tris."""
+    xs = [v[0] for v in verts]
+    ys = [v[1] for v in verts]
+    zs = [v[2] for v in verts]
     bmin = (min(xs), min(ys), min(zs))
     bmax = (max(xs), max(ys), max(zs))
     center = tuple((a + b) * 0.5 for a, b in zip(bmin, bmax))
     dx, dy, dz = (b - a for a, b in zip(bmin, bmax))
     radius = max(1.0, 0.5 * (dx * dx + dy * dy + dz * dz) ** 0.5)
 
-    # Double-sided vertices: 0..3 front face, 4..7 back face (matching ISI xpitin/xpitout).
-    verts = list(corners) + list(corners)
-    tris = ((0, 1, 2), (0, 2, 3), (4, 6, 5), (4, 7, 6))
-
     tri_info = []
-    for i0, i1, i2 in tris:
-        p0, p1, p2 = verts[i0], verts[i1], verts[i2]
-        ux, uy, uz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
-        vx, vy, vz = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
-        nx = -(uy * vz - uz * vy)
-        ny = -(uz * vx - ux * vz)
-        nz = -(ux * vy - uy * vx)
-        nlen = (nx * nx + ny * ny + nz * nz) ** 0.5
-        if nlen > 1e-12:
-            nx, ny, nz = nx / nlen, ny / nlen, nz / nlen
-        else:
-            nx, ny, nz = 0.0, 1.0, 0.0
-        cx = (p0[0] + p1[0] + p2[0]) / 3.0
-        cy = (p0[1] + p1[1] + p2[1]) / 3.0
-        cz = (p0[2] + p1[2] + p2[2]) / 3.0
-        face_rad = max(
-            ((p[0] - cx) ** 2 + (p[1] - cy) ** 2 + (p[2] - cz) ** 2) ** 0.5
-            for p in (p0, p1, p2)
-        )
-        flg = _dominant_axis_flag(nx, ny, nz)
-        tri_info.append((i0, i1, i2, flg, cx, cy, cz, face_rad, nx, ny, nz))
-
-    fn = tri_info[0][8:11]
-    bn = tri_info[2][8:11]
-    vnorms = [fn] * 4 + [bn] * 4
+    if include_faces:
+        for i0, i1, i2 in tris:
+            p0, p1, p2 = verts[i0], verts[i1], verts[i2]
+            ux, uy, uz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+            vx, vy, vz = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+            nx = -(uy * vz - uz * vy)
+            ny = -(uz * vx - ux * vz)
+            nz = -(ux * vy - uy * vx)
+            nlen = (nx * nx + ny * ny + nz * nz) ** 0.5
+            if nlen > 1e-12:
+                nx, ny, nz = nx / nlen, ny / nlen, nz / nlen
+            else:
+                nx, ny, nz = 0.0, 1.0, 0.0
+            cx = (p0[0] + p1[0] + p2[0]) / 3.0
+            cy = (p0[1] + p1[1] + p2[1]) / 3.0
+            cz = (p0[2] + p1[2] + p2[2]) / 3.0
+            face_rad = max(
+                ((p[0] - cx) ** 2 + (p[1] - cy) ** 2 + (p[2] - cz) ** 2) ** 0.5
+                for p in (p0, p1, p2)
+            )
+            flg = _dominant_axis_flag(nx, ny, nz)
+            tri_info.append((i0, i1, i2, flg, cx, cy, cz, face_rad, nx, ny, nz))
 
     out = bytearray(RF1_HEADER_SIZE + RF1_MESH_SIZE)
-    face_off = len(out)
-    for ti, (i0, i1, i2, flg, cx, cy, cz, face_rad, _nx, _ny, _nz) in enumerate(tri_info):
-        out.extend(struct.pack("<4H2I4f", i0, i1, i2, flg, 0, ti, cx, cy, cz, face_rad))
-    norm_off = len(out)
-    for _i0, _i1, _i2, _flg, _cx, _cy, _cz, _area, nx, ny, nz in tri_info:
-        out.extend(struct.pack("<3fI", nx, ny, nz, 0))
+    if include_faces and tri_info:
+        face_off = len(out)
+        for ti, (i0, i1, i2, flg, cx, cy, cz, face_rad, _nx, _ny, _nz) in enumerate(tri_info):
+            out.extend(struct.pack("<4H2I4f", i0, i1, i2, flg, 0, ti, cx, cy, cz, face_rad))
+        norm_off = len(out)
+        for _i0, _i1, _i2, _flg, _cx, _cy, _cz, _area, nx, ny, nz in tri_info:
+            out.extend(struct.pack("<3fI", nx, ny, nz, 0))
+        nface = len(tri_info)
+        nnorm = len(tri_info)
+        face_rel = face_off - 4
+        norm_rel = norm_off - 4
+    else:
+        nface = 0
+        nnorm = 0
+        face_rel = 0
+        norm_rel = 0
+
     vert_off = len(out)
     for (vx, vy, vz), (nx, ny, nz) in zip(verts, vnorms):
         out.extend(struct.pack("<6f2I", vx, vy, vz, nx, ny, nz, 0xFFFFFFFF, 0))
     uv_off = len(out)
-    for u_, v_ in ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)) * 2:
+    for u_, v_ in uvs:
         out.extend(struct.pack("<8f", u_, v_, u_, v_, u_, v_, u_, v_))
     tri_off = len(out)
     for i0, i1, i2 in tris:
         out.extend(struct.pack("<3H", i0, i1, i2))
     mat_off = len(out)
     out.extend(struct.pack("<I", 1))
-    out.extend(_pad_ascii(name, 64))
+    out.extend(_pad_ascii(mat_name or name, 64))
     out.extend(struct.pack("<I", 0x68900003))
-    out.extend(struct.pack("<16f", *([1.0, 1.0, 1.0, 1.0] * 3 + [0.0, 0.0, 0.0, 1.0])))
+    out.extend(struct.pack(
+        "<16f",
+        *diffuse,
+        *ambient,
+        0.0, 0.0, 0.0, 1.0,
+        0.0, 0.0, 0.0, 1.0,
+    ))
     out.extend(struct.pack("<2If", 2, 1, 1.0))
     for si, sname in enumerate(("L0DIFFUSET0", "L1DIFFUSET0", "L2DIFFUSET0")):
         sb = bytearray(RF1_SHADER_INFO_SIZE)
@@ -1003,18 +1018,43 @@ def make_quad_rf1_gmt(name, corners, texture="_invisible.dds"):
         out.extend(tb)
     struct.pack_into("<10I", out, RF1_HEADER_SIZE,
                      0x20004011, vert_off - 4, 0, uv_off - 4, 0, 0,
-                     8, 0, 12, tri_off - 4)
+                     len(verts), 0, len(tris) * 3, tri_off - 4)
     struct.pack_into("<I", out, RF1_HEADER_SIZE + 0x4C, 0xFFFFFFFF)
     struct.pack_into("<2If", out, 0, mat_off - 4, RF1_GMT_FLAGS, radius)
     struct.pack_into("<24f", out, 0x00C, *_bbox_corners(bmin, bmax))
     struct.pack_into("<3f", out, 0x0CC, *center)
     struct.pack_into("<3f", out, 0x0D8, *center)
-    struct.pack_into("<2f", out, 0x0E4, 0.0, 2000.0)
+    struct.pack_into("<2f", out, 0x0E4, 0.0, float(lod_out))
     struct.pack_into("<8I", out, 0x174, 1, RF1_HEADER_SIZE - 4,
-                     4, face_off - 4, 4, norm_off - 4, 0, vert_off - 4)
+                     nface, face_rel, nnorm, norm_rel, 0, vert_off - 4)
     out[0x194:0x1D4] = _pad_ascii(name, 64)
     out[0x1D4:0x1E4] = RF1_GMT_MAGIC
     return bytes(out)
+
+
+def make_quad_rf1_gmt(name, corners, texture="_invisible.dds", mat_name=None):
+    """Build a valid double-sided 4-triangle (8-vertex) AMS1/rF1 GMT v2.20 quad."""
+    verts = list(corners) + list(corners)
+    tris = ((0, 1, 2), (0, 2, 3), (4, 6, 5), (4, 7, 6))
+    p0, p1, p2 = corners[0], corners[1], corners[2]
+    ux, uy, uz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+    vx, vy, vz = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+    nx = -(uy * vz - uz * vy)
+    ny = -(uz * vx - ux * vz)
+    nz = -(ux * vy - uy * vx)
+    nlen = (nx * nx + ny * ny + nz * nz) ** 0.5
+    if nlen > 1e-12:
+        fn = (nx / nlen, ny / nlen, nz / nlen)
+    else:
+        fn = (0.0, 1.0, 0.0)
+    bn = (-fn[0], -fn[1], -fn[2])
+    vnorms = [fn] * 4 + [bn] * 4
+    uvs = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)) * 2
+    return make_mesh_rf1_gmt(
+        name, verts, vnorms, uvs, tris, texture=texture,
+        mat_name=mat_name or name, include_faces=True,
+        diffuse=(1.0, 1.0, 1.0, 1.0), ambient=(1.0, 1.0, 1.0, 1.0),
+    )
 
 
 def rf1_gmt_face_count(path):

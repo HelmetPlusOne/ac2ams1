@@ -39,6 +39,59 @@ DEFAULT_TRACK_TIME = "08:00"
 DEFAULT_TRACK_LATITUDE = 50.44  # Circuit de Spa-Francorchamps latitude (50.44 deg N)
 DEFAULT_AIW_NARROW_MODE = "auto"
 VALID_AIW_NARROW_MODES = ("auto", "on", "off")
+DEFAULT_TRACK_SPLIT_DISTANCE_KM = "auto"
+MIN_TRACK_SPLIT_DISTANCE_KM = 0.25
+DEFAULT_TRACK_SPLIT_CROP_DISTANCE_M = 400.0
+MIN_TRACK_SPLIT_CROP_DISTANCE_M = 50.0
+
+
+def validate_track_split_distance_km(value):
+    """Validate track_split_distance_km: 'auto', 0 (disabled), or >= 0.25 km."""
+    if isinstance(value, bool):
+        raise ValueError(
+            "track_split_distance_km must be 'auto', 0 (disabled), or >= %.2f km, got %r"
+            % (MIN_TRACK_SPLIT_DISTANCE_KM, value)
+        )
+    if isinstance(value, str) and value.strip().lower() == "auto":
+        return "auto"
+    try:
+        num = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            "track_split_distance_km must be 'auto', 0 (disabled), or a number >= %.2f km, got %r"
+            % (MIN_TRACK_SPLIT_DISTANCE_KM, value)
+        ) from exc
+    if not math.isfinite(num) or num < 0.0 or (0.0 < num < MIN_TRACK_SPLIT_DISTANCE_KM):
+        raise ValueError(
+            "track_split_distance_km must be 'auto', 0 (disabled), or >= %.2f km, got %r"
+            % (MIN_TRACK_SPLIT_DISTANCE_KM, value)
+        )
+    return 0.0 if num == 0.0 else num
+
+
+validate_track_split_distance = validate_track_split_distance_km
+
+
+def validate_track_split_crop_distance_m(value):
+    """Validate track_split_crop_distance_m: lateral corridor radius >= 50 m."""
+    if isinstance(value, bool):
+        raise ValueError(
+            "track_split_crop_distance_m must be >= %.0f m, got %r"
+            % (MIN_TRACK_SPLIT_CROP_DISTANCE_M, value)
+        )
+    try:
+        num = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            "track_split_crop_distance_m must be a number >= %.0f m, got %r"
+            % (MIN_TRACK_SPLIT_CROP_DISTANCE_M, value)
+        ) from exc
+    if not math.isfinite(num) or num < MIN_TRACK_SPLIT_CROP_DISTANCE_M:
+        raise ValueError(
+            "track_split_crop_distance_m must be >= %.0f m, got %r"
+            % (MIN_TRACK_SPLIT_CROP_DISTANCE_M, value)
+        )
+    return num
 DEFAULT_SURFACE_ALBEDO = 115.0
 DEFAULT_CUTOUT_ALBEDO = 115.0
 DEFAULT_GROUND_ALBEDO = 115.0
@@ -68,6 +121,8 @@ TRACK_CONFIG_DEFAULTS = {
     "ground_albedo": DEFAULT_GROUND_ALBEDO,
     "road_albedo": DEFAULT_ROAD_ALBEDO,
     "tree_albedo": DEFAULT_TREE_ALBEDO,
+    "track_split_distance_km": DEFAULT_TRACK_SPLIT_DISTANCE_KM,
+    "track_split_crop_distance_m": DEFAULT_TRACK_SPLIT_CROP_DISTANCE_M,
 }
 
 
@@ -473,6 +528,10 @@ def load_config(base_dir=None):
         "road_albedo_source": "default",
         "tree_albedo": DEFAULT_TREE_ALBEDO,
         "tree_albedo_source": "default",
+        "track_split_distance_km": DEFAULT_TRACK_SPLIT_DISTANCE_KM,
+        "track_split_distance_km_source": "default",
+        "track_split_crop_distance_m": DEFAULT_TRACK_SPLIT_CROP_DISTANCE_M,
+        "track_split_crop_distance_m_source": "default",
     }
     if not os.path.isfile(ini_path):
         return result
@@ -621,6 +680,24 @@ def load_config(base_dir=None):
             raise ValueError("[track] %s" % exc) from exc
         result["tree_albedo"] = tree_alb
         result["tree_albedo_source"] = "ini"
+    for split_key in ("track_split_distance_km", "track_split_distance", "split_distance"):
+        if parser.has_option("track", split_key):
+            raw = parser.get("track", split_key).strip()
+            try:
+                split_val = validate_track_split_distance_km(raw)
+            except ValueError as exc:
+                raise ValueError("[track] %s" % exc) from exc
+            result["track_split_distance_km"] = split_val
+            result["track_split_distance_km_source"] = "ini"
+            break
+    if parser.has_option("track", "track_split_crop_distance_m"):
+        raw = parser.get("track", "track_split_crop_distance_m").strip()
+        try:
+            crop_val = validate_track_split_crop_distance_m(raw)
+        except ValueError as exc:
+            raise ValueError("[track] %s" % exc) from exc
+        result["track_split_crop_distance_m"] = crop_val
+        result["track_split_crop_distance_m_source"] = "ini"
     return result
 
 

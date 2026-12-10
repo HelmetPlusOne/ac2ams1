@@ -34,7 +34,7 @@ import steam_paths
 HERE = os.path.dirname(os.path.abspath(__file__))
 ADDON_NAME = "io_rf2_gmt_release"
 SKY_ASSETS = ("SRPL_SKY3_DOME1.GMT", "SRPL_SKY3_SUN1.GMT")
-BLENDER_SCRIPTS = ("blender_stage.py", "kn5.py", "backdrop.py", "mesh_coarsen.py")
+BLENDER_SCRIPTS = ("blender_stage.py", "kn5.py", "backdrop.py", "mesh_coarsen.py", "track_slice.py")
 HIDDEN_IMPORTS = (
     "ams_crypt",
     "backdrop",
@@ -55,6 +55,7 @@ HIDDEN_IMPORTS = (
     "road_smooth",
     "shadow_bake",
     "steam_paths",
+    "track_slice",
     "track_zip",
     "verify_install",
 )

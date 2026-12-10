@@ -23,6 +23,7 @@ if HERE not in sys.path:
 from kn5 import KN5  # noqa: E402
 import backdrop  # noqa: E402
 import mesh_coarsen  # noqa: E402
+import track_slice  # noqa: E402
 
 ADDON = "io_rf2_gmt_release"
 
@@ -731,6 +732,19 @@ def main():
         float(args[args.index("--cutout-albedo") + 1]) if "--cutout-albedo" in args else None,
         CUTOUT_ALBEDO,
     )
+    corridor = None
+    if "--corridor" in args:
+        corridor_path = os.path.abspath(args[args.index("--corridor") + 1])
+        with open(corridor_path, "r", encoding="utf-8") as cf:
+            cspec = json.load(cf)
+        corridor = track_slice.prepare_corridor(
+            cspec.get("corridor_pts_ac") or cspec.get("ai_pts_ac") or [],
+            cspec.get("lat_radius", track_slice.DEFAULT_SLICE_RADIUS),
+        )
+    sectors_arg = (
+        os.path.abspath(args[args.index("--sectors") + 1])
+        if "--sectors" in args else None
+    )
     os.makedirs(out_dir, exist_ok=True)
 
     addon_utils.enable(ADDON, default_set=True, persistent=True)
@@ -1192,6 +1206,10 @@ def main():
     coarsen_meshes = 0
     coarsen_before = 0
     coarsen_after = 0
+    clip_kept_meshes = 0
+    clip_dropped_meshes = 0
+    clip_tris_before = 0
+    clip_tris_after = 0
     subdiv_meshes = 0
     subdiv_added = 0
     overlay_row_count = sum(
@@ -1247,7 +1265,8 @@ def main():
                     done += 1
                     continue
 
-            matrix = AC_TO_RF2 @ world_matrix(node)
+            ac_mat = world_matrix(node)
+            matrix = AC_TO_RF2 @ ac_mat
             idx = node.indices
             ntri = node.index_count // 3
             raw_verts = [tuple(v) for v in node.verts]
@@ -1269,7 +1288,25 @@ def main():
                 )
                 ntri = len(raw_faces)
                 if not raw_faces:
+                    done += 1
                     continue
+            if corridor is not None:
+                clip_tris_before += ntri
+                ac_mat_rows = [
+                    [float(ac_mat[r][c]) for c in range(4)] for r in range(4)
+                ]
+                raw_verts, raw_uvs, raw_faces, raw_n = track_slice.clip_mesh_to_corridor(
+                    raw_verts, raw_uvs, raw_faces, raw_n,
+                    ac_mat_rows, corridor,
+                    is_backdrop=bool(row.get("backdrop")),
+                )
+                ntri = len(raw_faces)
+                clip_tris_after += ntri
+                if not raw_faces:
+                    clip_dropped_meshes += 1
+                    done += 1
+                    continue
+                clip_kept_meshes += 1
             c_verts, c_uvs, c_faces, c_norms = raw_verts, raw_uvs, raw_faces, raw_n
             if coarsening > 0.0:
                 bb_role = mesh_coarsen.classify_billboard_role(row, ntris=ntri)
@@ -1542,7 +1579,7 @@ def main():
               % (overlay_merged_layers, ovl_exported))
 
     # Timing trigger strips, if make_aiw.py produced them.
-    extras_path = os.path.join(os.path.dirname(map_path), "sectors.json")
+    extras_path = sectors_arg or os.path.join(os.path.dirname(map_path), "sectors.json")
     if os.path.exists(extras_path) and not limit and shard == 0:
         # Timing strips must be crossed but never seen, so they get a fully
         # transparent texture rather than borrowing a visible one.
@@ -1600,6 +1637,11 @@ def main():
 
     with open(os.path.join(out_dir, "exported.json"), "w") as f:
         json.dump(exported, f, indent=1)
+    if corridor is not None:
+        tag = " shard %d/%d" % (shard + 1, shards) if shards > 1 else ""
+        print("corridor clip%s: kept %d/%d meshes, %d -> %d tris (r=%.0fm)"
+              % (tag, clip_kept_meshes, clip_kept_meshes + clip_dropped_meshes,
+                 clip_tris_before, clip_tris_after, corridor["radius"]))
     if coarsening > 0.0 and coarsen_meshes:
         pct = 100.0 * (coarsen_before - coarsen_after) / max(1, coarsen_before)
         tag = " shard %d/%d" % (shard + 1, shards) if shards > 1 else ""

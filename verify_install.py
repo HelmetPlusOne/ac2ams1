@@ -172,12 +172,131 @@ def installed_scene_path(installed, venue):
     return os.path.join(installed, venue, venue + ".scn")
 
 
+def verify_sliced_ac_install(installed, out_dir):
+    """Verify a multi-slice AC -> AMS1 venue folder produced with track slicing."""
+    with open(os.path.join(out_dir, "slices_manifest.json"), encoding="utf-8") as mf:
+        manifest = json.load(mf)
+    slices = manifest.get("slices", [])
+    problems = []
+
+    map_dir = os.path.join(installed, "maps")
+    if not os.path.isdir(map_dir):
+        problems.append("missing shared maps folder: %s" % map_dir)
+    on_disk = set(os.listdir(map_dir)) if os.path.isdir(map_dir) else set()
+
+    bad_encryption = []
+    total_dds = 0
+    for t in sorted(on_disk):
+        if not t.lower().endswith(".dds"):
+            continue
+        total_dds += 1
+        sig, key = crypt_info(os.path.join(map_dir, t))
+        if sig != AMS_SIGNATURE or key != AMS_KEY:
+            bad_encryption.append("maps/%s" % t)
+
+    skybox_path = os.path.join(installed, "skyboxi.gmt")
+    if not os.path.isfile(skybox_path):
+        problems.append("missing shared skyboxi.gmt")
+    else:
+        sig, key = crypt_info(skybox_path)
+        if sig != AMS_SIGNATURE or key != AMS_KEY:
+            bad_encryption.append("skyboxi.gmt")
+
+    stems = []
+    seen_tracks = {}
+    missing_meshes = set()
+    overlong_instances = []
+    total_gmts = 0
+
+    for sl in slices:
+        lid = sl["layout_id"]
+        gsub = sl["gmt_subdir"]
+        stems.append(lid)
+        lay_dir = os.path.join(installed, lid)
+        base = os.path.join(lay_dir, lid)
+        for ext in (".gdb", ".scn", ".AIW"):
+            if not os.path.isfile(base + ext):
+                problems.append("missing slice companion file: %s/%s" % (lid, lid + ext))
+
+        gdb_path = base + ".gdb"
+        if os.path.isfile(gdb_path):
+            gtxt = open(gdb_path, encoding="utf-8", errors="replace").read()
+            m_tn = re.search(r"(?im)^\s*TrackName\s*=\s*(.+)", gtxt)
+            if m_tn:
+                tn = m_tn.group(1).strip()
+                tk = tn.casefold()
+                if tk in seen_tracks:
+                    problems.append("duplicate TrackName: %r" % tn)
+                else:
+                    seen_tracks[tk] = lid
+
+        gdir = os.path.join(installed, gsub)
+        if not os.path.isdir(gdir):
+            problems.append("missing slice GMT folder: %s" % gsub)
+            continue
+        gmt_files = [f for f in os.listdir(gdir) if f.lower().endswith(".gmt")]
+        gmt_lower = {f.lower() for f in gmt_files}
+        for need in ("xfinish.gmt", "xsector1.gmt", "xsector2.gmt", "xpitin.gmt", "xpitout.gmt"):
+            if need not in gmt_lower:
+                problems.append("%s missing required helper GMT: %s" % (gsub, need))
+        for fn in gmt_files:
+            total_gmts += 1
+            sig, key = crypt_info(os.path.join(gdir, fn))
+            if sig != AMS_SIGNATURE or key != AMS_KEY:
+                bad_encryption.append("%s/%s" % (gsub, fn))
+
+        scn_path = base + ".scn"
+        if os.path.isfile(scn_path):
+            scene = open(scn_path, encoding="utf-8", errors="replace").read()
+            avail = gmt_lower | {
+                f.lower() for f in os.listdir(installed)
+                if os.path.isfile(os.path.join(installed, f)) and f.lower().endswith(".gmt")
+            }
+            for mf in re.findall(r"(?i)\bMeshFile\s*=\s*(\S+)", scene):
+                if mf.lower() not in avail:
+                    missing_meshes.add("%s:%s" % (lid, mf))
+            for inst in re.findall(r"(?i)\bInstance=([^\s\{\}]+)", scene):
+                if len(inst) > 31:
+                    overlong_instances.append(inst)
+
+    if len(stems) > 1:
+        lows = [s.lower() for s in stems]
+        if len({s[:3] for s in lows}) < len(lows) or len({s[:4] for s in lows}) < len(lows):
+            problems.append("slice layout stems share 3/4-char prefix: %s" % stems)
+        for i in range(len(lows)):
+            for j in range(len(lows)):
+                if i != j and lows[j].startswith(lows[i]):
+                    problems.append("slice layout stem %r is a prefix of %r" % (stems[i], stems[j]))
+
+    if bad_encryption:
+        problems.append("GMT/DDS assets not encrypted with the AMS1 key: %s" % bad_encryption[:5])
+    if missing_meshes:
+        problems.append("SCN references missing GMT meshes: %s" % sorted(missing_meshes)[:5])
+    if overlong_instances:
+        problems.append("SCN Instance= names exceed 31 chars: %s" % overlong_instances[:4])
+
+    print("installed:   %s (sliced AC track: %d parts)" % (installed, len(slices)))
+    print("layouts:     %s" % ", ".join(stems))
+    print("gmts:        %d AMS1 encrypted verified" % total_gmts)
+    print("textures:    %d AMS1 encrypted DDS verified" % total_dds)
+    print()
+    if problems:
+        print("PROBLEMS")
+        for p in problems:
+            print("  - %s" % p)
+        return 1
+    print("all checks passed")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("installed", help="AMS GameData\\Locations\\<track> folder")
     ap.add_argument("out_dir", help="out/<track> from the converter")
     args = ap.parse_args()
     installed, out_dir = args.installed, args.out_dir
+    if os.path.isfile(os.path.join(out_dir, "slices_manifest.json")):
+        return verify_sliced_ac_install(installed, out_dir)
     gmt_dir = os.path.join(installed, "gmt")
     map_dir = os.path.join(installed, "maps")
     source_gmt_dir = os.path.join(out_dir, "gmt")
@@ -228,6 +347,10 @@ def main():
     for f in gmt_files:
         if not f.lower().endswith(".gmt"):
             continue
+        if f.lower() in ("skyboxi.gmt", "xpitin.gmt", "xpitout.gmt",
+                         "end_barrier_vis.gmt", "end_barrier_wall.gmt",
+                         "end_finish_vis.gmt"):
+            continue
         source = os.path.join(source_gmt_dir, f)
         if not os.path.isfile(source):
             problems.append("installed GMT has no source file: %s" % f)
@@ -249,6 +372,8 @@ def main():
     for t in sorted(on_disk):
         if not t.lower().endswith(".dds"):
             continue                    # a non-DDS texture
+        if t.lower() in ("end_barrier_rw.dds", "end_finish_chk.dds"):
+            continue
         source = os.path.join(source_map_dir, t)
         if not os.path.isfile(source):
             unloadable.append(t + " (source DDS missing)")
@@ -459,8 +584,18 @@ def main():
             for pos, sec in main_wps:
                 if sec in (0, 1, 2) and sec not in sec_pos:
                     sec_pos[sec] = pos
+            xfinish_pos = sec_pos.get(0, main_wps[0][0])
+            eb_path = os.path.join(out_dir, "end_barrier.json")
+            if os.path.isfile(eb_path):
+                try:
+                    with open(eb_path, encoding="utf-8") as ebf:
+                        eb_data = json.load(ebf)
+                    if eb_data.get("finish_pos"):
+                        xfinish_pos = tuple(float(v) for v in eb_data["finish_pos"])
+                except Exception:
+                    pass
             expected_gates = (
-                ("xfinish", sec_pos.get(0, main_wps[0][0])),
+                ("xfinish", xfinish_pos),
                 ("xsector1", sec_pos.get(1, main_wps[len(main_wps) // 3][0])),
                 ("xsector2", sec_pos.get(2, main_wps[(2 * len(main_wps)) // 3][0])),
             )
