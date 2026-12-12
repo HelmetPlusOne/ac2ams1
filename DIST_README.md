@@ -10,6 +10,7 @@ Converted tracks are automatically installed into the `out\` folder next to `ac2
 
 ### TBD
 
+- **Grass-card albedo cap (`grass_albedo`)**: Added `[track] grass_albedo` (default `0`, disabled; CLI `--grass-albedo`) to cap grass-card texture albedo before applying `grass_brightness`, independently of tree/bush albedo settings.
 - **Configurable grass-card height (`grass_card_max_height`)**: Added `[track] grass_card_max_height` (default `1.0` m; CLI `--grass-card-max-height`) to control the height threshold for classifying alpha-tested/`ksGrass` foliage as grass cards, allowing taller low bushes to use `grass_brightness` without changing tree brightness settings.
 - **Far/backdrop tree layers follow `tree_albedo` / `tree_brightness`**: `ksTree` foliage that the exporter flags as backdrop (e.g. LA Canyons' far pine layer `bo_tree_far` and `bo_palms`) is no longer excluded from tree detection, so `[track] tree_albedo` and `tree_brightness` now darken it like the other trees. Non-`ksTree` backdrops (painted horizons) stay untouched.
 

@@ -3898,6 +3898,8 @@ class StandaloneCliTests(unittest.TestCase):
             self.assertEqual(cfg["tree_brightness"], 1.0)
             self.assertEqual(cfg["road_albedo"], 0.0)
             self.assertEqual(cfg["tree_albedo"], 0.0)
+            self.assertEqual(cfg["grass_albedo"], 0.0)
+            self.assertEqual(cfg["grass_albedo_source"], "default")
 
             ini = os.path.join(root, "ac2ams1.ini")
             with open(ini, "w", encoding="utf-8") as f:
@@ -3908,6 +3910,7 @@ class StandaloneCliTests(unittest.TestCase):
                     "tree_brightness=0.75\n"
                     "road_albedo=95\n"
                     "tree_albedo=48\n"
+                    "grass_albedo=80\n"
                 )
             cfg = steam_paths.load_config(root)
             self.assertEqual(cfg["road_brightness"], 2.5)
@@ -3916,6 +3919,8 @@ class StandaloneCliTests(unittest.TestCase):
             self.assertEqual(cfg["tree_brightness"], 0.75)
             self.assertEqual(cfg["road_albedo"], 95.0)
             self.assertEqual(cfg["tree_albedo"], 48.0)
+            self.assertEqual(cfg["grass_albedo"], 80.0)
+            self.assertEqual(cfg["grass_albedo_source"], "ini")
 
             for key, bad in (
                 ("road_brightness", "0.05"),
@@ -3926,6 +3931,9 @@ class StandaloneCliTests(unittest.TestCase):
                 ("road_albedo", "256"),
                 ("tree_albedo", "-1"),
                 ("tree_albedo", "256"),
+                ("grass_albedo", "-1"),
+                ("grass_albedo", "256"),
+                ("grass_albedo", "nan"),
             ):
                 with open(ini, "w", encoding="utf-8") as f:
                     f.write("[track]\n%s=%s\n" % (key, bad))
@@ -3942,6 +3950,7 @@ class StandaloneCliTests(unittest.TestCase):
                 "tree_brightness": 0.8,
                 "road_albedo": 100.0,
                 "tree_albedo": 40.0,
+                "grass_albedo": 72.0,
             })
             round_trip = steam_paths.load_config(eff_dir)
             self.assertEqual(round_trip["road_brightness"], 1.8)
@@ -3949,6 +3958,7 @@ class StandaloneCliTests(unittest.TestCase):
             self.assertEqual(round_trip["tree_brightness"], 0.8)
             self.assertEqual(round_trip["road_albedo"], 100.0)
             self.assertEqual(round_trip["tree_albedo"], 40.0)
+            self.assertEqual(round_trip["grass_albedo"], 72.0)
 
             # Grouped check_setup output separates CLI, INI, and defaults
             with open(ini, "w", encoding="utf-8") as f:
@@ -3956,10 +3966,11 @@ class StandaloneCliTests(unittest.TestCase):
             buf = io.StringIO()
             with mock.patch.object(steam_paths, "APP_DIR", root), \
                  contextlib.redirect_stdout(buf):
-                check_setup.check(need_blender=False, tree_albedo=45.0)
+                check_setup.check(need_blender=False, tree_albedo=45.0, grass_albedo=80.0)
             out = buf.getvalue()
             self.assertIn("(from CLI)", out)
             self.assertIn("tree_albedo=45", out)
+            self.assertIn("grass_albedo=80", out)
             self.assertIn("(from INI)", out)
             self.assertIn("road_brightness=2.0", out)
             self.assertIn("tree_brightness=1.0 (default)", out)
@@ -4012,6 +4023,15 @@ class StandaloneCliTests(unittest.TestCase):
         self.assertEqual(bake_layers.tree_foliage_scale(80.0, 1.0, 0.0), 1.0)
         self.assertAlmostEqual(bake_layers.tree_foliage_scale(80.0, 1.0, 40.0), 0.5)
         self.assertAlmostEqual(bake_layers.tree_foliage_scale(80.0, 0.8, 40.0), 0.4)
+        self.assertAlmostEqual(
+            bake_layers.grass_card_scale(1.0, 0.0, 160.0), 0.8
+        )
+        self.assertAlmostEqual(
+            bake_layers.grass_card_scale(1.0, 80.0, 160.0), 0.4
+        )
+        self.assertAlmostEqual(
+            bake_layers.grass_card_scale(2.0, 80.0, 160.0), 0.8
+        )
 
     def test_shadow_bake_rf1_gmt_subdivision_alpha_and_dynamic_casters(self):
         import numpy as np

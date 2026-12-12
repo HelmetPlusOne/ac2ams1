@@ -279,6 +279,8 @@ def main():
                     help="minimum target sRGB albedo floor [0..255] for tarmac roads (default 0 disabled; overrides ac2ams1.ini [track] road_albedo)")
     ap.add_argument("--tree-albedo", type=float, default=None,
                     help="max sRGB albedo cap [0..255] for tree/bush foliage (default 0 disabled; overrides ac2ams1.ini [track] tree_albedo)")
+    ap.add_argument("--grass-albedo", type=float, default=None,
+                    help="max sRGB albedo cap [0..255] for grass cards (default 0 disabled; overrides ac2ams1.ini [track] grass_albedo)")
     ap.add_argument("--grain", default="2")
     ap.add_argument("--detail-metres", default="2.0",
                     help="how often the game repeats a second stage detail texture")
@@ -435,6 +437,13 @@ def main():
             args.tree_albedo = steam_paths.validate_tree_albedo(args.tree_albedo)
         except ValueError as exc:
             raise SystemExit("--tree-albedo: %s" % exc)
+    if args.grass_albedo is None:
+        args.grass_albedo = config["grass_albedo"]
+    else:
+        try:
+            args.grass_albedo = steam_paths.validate_grass_albedo(args.grass_albedo)
+        except ValueError as exc:
+            raise SystemExit("--grass-albedo: %s" % exc)
     if args.track_split_distance_km is None:
         args.track_split_distance_km = config["track_split_distance_km"]
     else:
@@ -507,6 +516,7 @@ def main():
                              ground_albedo=args.ground_albedo,
                              road_albedo=args.road_albedo,
                              tree_albedo=args.tree_albedo,
+                             grass_albedo=args.grass_albedo,
                              track_split_distance_km=args.track_split_distance_km,
                              track_split_crop_distance_m=args.track_split_crop_distance_m):
         raise SystemExit(1)
@@ -547,6 +557,7 @@ def main():
                   "--grass-brightness", repr(args.grass_brightness),
                   "--grass-card-max-height", repr(args.grass_card_max_height),
                   "--tree-albedo", repr(args.tree_albedo),
+                  "--grass-albedo", repr(args.grass_albedo),
                   "--texconv", steam_paths.TEXCONV, "--jobs", str(args.jobs)))
 
     explicit_slices = args.slices is not None

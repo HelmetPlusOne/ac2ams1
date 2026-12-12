@@ -34,6 +34,7 @@ import numpy as np
 from steam_paths import (
     DEFAULT_GRASS_CARD_MAX_HEIGHT,
     TEXCONV,
+    validate_grass_albedo,
     validate_grass_card_max_height,
 )
 from parallel import default_jobs, ordered_map
@@ -530,6 +531,7 @@ ROAD_ALBEDO_MAX_GAIN = 8.0  # safety cap when lifting very dark roads to floor
 TREE_BRIGHTNESS = 1.0   # tree/bush foliage texture RGB multiplier (1.0 = unmodified)
 TREE_ALBEDO = 0.0       # max sRGB albedo cap for tree/bush foliage (0 = off)
 GRASS_BRIGHTNESS = 1.0  # grass card texture RGB multiplier (1.0 = default GRASS_CARD_TEXTURE)
+GRASS_ALBEDO = 0.0      # max sRGB albedo cap for grass cards (0 = off)
 
 _TREE_FOLIAGE_TOKENS = (
     "tree", "bush", "shrub", "foliage", "leaf", "leaves", "branch",
@@ -660,9 +662,14 @@ def tree_foliage_scale(lum, tree_brightness=TREE_BRIGHTNESS,
     return 1.0 if abs(total - 1.0) < 1e-4 else total
 
 
-def grass_card_scale(grass_brightness=GRASS_BRIGHTNESS):
-    """Compute final RGB scale for a grass-card cut-out texture."""
-    return max(0.05, min(3.0, GRASS_CARD_TEXTURE * float(grass_brightness)))
+def grass_card_scale(grass_brightness=GRASS_BRIGHTNESS,
+                     grass_albedo=GRASS_ALBEDO, lum=None):
+    """Cap source texture albedo, then scale grass-card brightness."""
+    cap_scale = 1.0
+    if grass_albedo > 0.0 and lum is not None and lum > grass_albedo:
+        cap_scale = max(0.15, float(grass_albedo) / float(lum))
+    total = cap_scale * GRASS_CARD_TEXTURE * float(grass_brightness)
+    return max(0.05, min(3.0, total))
 
 
 def is_green_two_stage_ground(row, rgb):
@@ -1425,6 +1432,8 @@ def main():
     ap.add_argument("--grass-card-max-height", type=validate_grass_card_max_height,
                     default=GRASS_CARD_MAX_HEIGHT,
                     help="maximum card height in metres to classify foliage as grass (default 1.0)")
+    ap.add_argument("--grass-albedo", type=validate_grass_albedo, default=GRASS_ALBEDO,
+                    help="max sRGB albedo [0..255] for grass cards (default 0; disabled)")
     ap.add_argument("--tree-albedo", type=float, default=TREE_ALBEDO,
                     help="max sRGB albedo [0..255] for tree/bush foliage (default 0 disabled)")
     args = ap.parse_args()
@@ -2001,7 +2010,9 @@ def main():
     def card_scale(k):
         row = drawn.get(k)
         if is_grass_card(row, args.grass_card_max_height):
-            return grass_card_scale(args.grass_brightness)
+            return grass_card_scale(
+                args.grass_brightness, args.grass_albedo, lums.get(k)
+            )
         if tree_active and is_tree_foliage(row, args.grass_card_max_height):
             if args.tree_albedo > 0.0:
                 return tree_foliage_scale(

@@ -102,6 +102,7 @@ DEFAULT_GRASS_BRIGHTNESS = 1.0
 DEFAULT_GRASS_CARD_MAX_HEIGHT = 1.0
 DEFAULT_ROAD_ALBEDO = 0.0
 DEFAULT_TREE_ALBEDO = 0.0
+DEFAULT_GRASS_ALBEDO = 0.0
 
 # Canonical [track] defaults in ac2ams1.ini order.
 TRACK_CONFIG_DEFAULTS = {
@@ -123,6 +124,7 @@ TRACK_CONFIG_DEFAULTS = {
     "ground_albedo": DEFAULT_GROUND_ALBEDO,
     "road_albedo": DEFAULT_ROAD_ALBEDO,
     "tree_albedo": DEFAULT_TREE_ALBEDO,
+    "grass_albedo": DEFAULT_GRASS_ALBEDO,
     "track_split_distance_km": DEFAULT_TRACK_SPLIT_DISTANCE_KM,
     "track_split_crop_distance_m": DEFAULT_TRACK_SPLIT_CROP_DISTANCE_M,
 }
@@ -202,6 +204,19 @@ def validate_tree_albedo(value):
         raise ValueError("tree_albedo must be a number, got %r" % (value,)) from exc
     if not math.isfinite(num) or not (0.0 <= num <= 255.0):
         raise ValueError("tree_albedo must be between 0 and 255, got %r" % (value,))
+    return num
+
+
+def validate_grass_albedo(value):
+    """Validate grass_albedo cap in [0.0, 255.0] (0 disables) and return float."""
+    if isinstance(value, bool):
+        raise ValueError("grass_albedo must be between 0 and 255, got %r" % (value,))
+    try:
+        num = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("grass_albedo must be a number, got %r" % (value,)) from exc
+    if not math.isfinite(num) or not (0.0 <= num <= 255.0):
+        raise ValueError("grass_albedo must be between 0 and 255, got %r" % (value,))
     return num
 
 
@@ -545,6 +560,8 @@ def load_config(base_dir=None):
         "road_albedo_source": "default",
         "tree_albedo": DEFAULT_TREE_ALBEDO,
         "tree_albedo_source": "default",
+        "grass_albedo": DEFAULT_GRASS_ALBEDO,
+        "grass_albedo_source": "default",
         "track_split_distance_km": DEFAULT_TRACK_SPLIT_DISTANCE_KM,
         "track_split_distance_km_source": "default",
         "track_split_crop_distance_m": DEFAULT_TRACK_SPLIT_CROP_DISTANCE_M,
@@ -705,6 +722,14 @@ def load_config(base_dir=None):
             raise ValueError("[track] %s" % exc) from exc
         result["tree_albedo"] = tree_alb
         result["tree_albedo_source"] = "ini"
+    if parser.has_option("track", "grass_albedo"):
+        raw = parser.get("track", "grass_albedo").strip()
+        try:
+            grass_alb = validate_grass_albedo(raw)
+        except ValueError as exc:
+            raise ValueError("[track] %s" % exc) from exc
+        result["grass_albedo"] = grass_alb
+        result["grass_albedo_source"] = "ini"
     for split_key in ("track_split_distance_km", "track_split_distance", "split_distance"):
         if parser.has_option("track", split_key):
             raw = parser.get("track", split_key).strip()
