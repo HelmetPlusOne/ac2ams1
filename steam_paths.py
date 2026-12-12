@@ -99,6 +99,7 @@ DEFAULT_ROAD_BRIGHTNESS = 1.0
 DEFAULT_PRESERVE_ROAD_BRIGHTNESS = True
 DEFAULT_TREE_BRIGHTNESS = 1.0
 DEFAULT_GRASS_BRIGHTNESS = 1.0
+DEFAULT_GRASS_CARD_MAX_HEIGHT = 1.0
 DEFAULT_ROAD_ALBEDO = 0.0
 DEFAULT_TREE_ALBEDO = 0.0
 
@@ -116,6 +117,7 @@ TRACK_CONFIG_DEFAULTS = {
     "preserve_road_brightness": DEFAULT_PRESERVE_ROAD_BRIGHTNESS,
     "tree_brightness": DEFAULT_TREE_BRIGHTNESS,
     "grass_brightness": DEFAULT_GRASS_BRIGHTNESS,
+    "grass_card_max_height": DEFAULT_GRASS_CARD_MAX_HEIGHT,
     "surface_albedo": DEFAULT_SURFACE_ALBEDO,
     "cutout_albedo": DEFAULT_CUTOUT_ALBEDO,
     "ground_albedo": DEFAULT_GROUND_ALBEDO,
@@ -174,6 +176,19 @@ def validate_grass_brightness(value):
         raise ValueError("grass_brightness must be a number, got %r" % (value,)) from exc
     if not math.isfinite(num) or not (0.1 <= num <= 3.0):
         raise ValueError("grass_brightness must be between 0.1 and 3.0, got %r" % (value,))
+    return num
+
+
+def validate_grass_card_max_height(value):
+    """Validate grass_card_max_height in metres and return float."""
+    if isinstance(value, bool):
+        raise ValueError("grass_card_max_height must be >= 0 metres, got %r" % (value,))
+    try:
+        num = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("grass_card_max_height must be a number, got %r" % (value,)) from exc
+    if not math.isfinite(num) or num < 0.0:
+        raise ValueError("grass_card_max_height must be >= 0 metres, got %r" % (value,))
     return num
 
 
@@ -524,6 +539,8 @@ def load_config(base_dir=None):
         "tree_brightness_source": "default",
         "grass_brightness": DEFAULT_GRASS_BRIGHTNESS,
         "grass_brightness_source": "default",
+        "grass_card_max_height": DEFAULT_GRASS_CARD_MAX_HEIGHT,
+        "grass_card_max_height_source": "default",
         "road_albedo": DEFAULT_ROAD_ALBEDO,
         "road_albedo_source": "default",
         "tree_albedo": DEFAULT_TREE_ALBEDO,
@@ -655,6 +672,14 @@ def load_config(base_dir=None):
             raise ValueError("[track] %s" % exc) from exc
         result["grass_brightness"] = grass_bright
         result["grass_brightness_source"] = "ini"
+    if parser.has_option("track", "grass_card_max_height"):
+        raw = parser.get("track", "grass_card_max_height").strip()
+        try:
+            grass_card_max_height = validate_grass_card_max_height(raw)
+        except ValueError as exc:
+            raise ValueError("[track] %s" % exc) from exc
+        result["grass_card_max_height"] = grass_card_max_height
+        result["grass_card_max_height_source"] = "ini"
     for key in ("surface_albedo", "cutout_albedo", "ground_albedo"):
         if parser.has_option("track", key):
             raw = parser.get("track", key).strip()

@@ -26,6 +26,7 @@ import mesh_coarsen  # noqa: E402
 import track_slice  # noqa: E402
 
 ADDON = "io_rf2_gmt_release"
+GRASS_CARD_MAX_HEIGHT = 1.0
 
 
 def argv():
@@ -732,6 +733,10 @@ def main():
         float(args[args.index("--cutout-albedo") + 1]) if "--cutout-albedo" in args else None,
         CUTOUT_ALBEDO,
     )
+    grass_card_max_height = (
+        float(args[args.index("--grass-card-max-height") + 1])
+        if "--grass-card-max-height" in args else GRASS_CARD_MAX_HEIGHT
+    )
     corridor = None
     if "--corridor" in args:
         corridor_path = os.path.abspath(args[args.index("--corridor") + 1])
@@ -1070,12 +1075,18 @@ def main():
         # lists too, and grass only grows on their green parts.
         rgb = albedo_rgb.get(name)
         # Laguna's BBgrass has real face normals on ksPerPixelAT, so a card
-        # under a metre tall on a cut-out or grass shader counts too: grass
-        # measures 0.1-0.8 m, bushes 0.9-1.7, trees 2.7 and up. Laguna's
+        # under the configured height on a cut-out or grass shader counts too:
+        # grass measures 0.1-0.8 m, bushes 0.9-1.7, trees 2.7 and up. Laguna's
         # canopies have 0.3 m leaf triangles but no alpha test shader.
-        grass_card = vegetation and float(row.get("card_height", 99.0)) < 1.0 and (
-            float(row.get("ac_normals_up", 0.0)) > 0.5
-            or "AT" in (row.get("shader") or "") or row.get("shader") == "ksGrass")
+        grass_card = (
+            vegetation
+            and float(row.get("card_height", 99.0)) < grass_card_max_height
+            and (
+                float(row.get("ac_normals_up", 0.0)) > 0.5
+                or "AT" in (row.get("shader") or "")
+                or row.get("shader") == "ksGrass"
+            )
+        )
         if native and grass_card:
             if has_dimmed_grass_ground:
                 fd, fa = fd * GRASS_CARD_DIM, fa * GRASS_CARD_DIM

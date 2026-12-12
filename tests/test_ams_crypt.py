@@ -4229,20 +4229,38 @@ class StandaloneCliTests(unittest.TestCase):
             cfg = steam_paths.load_config(root)
             self.assertEqual(cfg["grass_brightness"], 1.0)
             self.assertEqual(cfg["grass_brightness_source"], "default")
+            self.assertEqual(cfg["grass_card_max_height"], 1.0)
+            self.assertEqual(cfg["grass_card_max_height_source"], "default")
 
             ini = os.path.join(root, steam_paths.INI_NAME)
             with open(ini, "w", encoding="utf-8") as f:
-                f.write("[track]\ngrass_brightness=1.35\n")
+                f.write("[track]\ngrass_brightness=1.35\ngrass_card_max_height=1.5\n")
             cfg = steam_paths.load_config(root)
             self.assertAlmostEqual(cfg["grass_brightness"], 1.35, places=6)
             self.assertEqual(cfg["grass_brightness_source"], "ini")
+            self.assertAlmostEqual(cfg["grass_card_max_height"], 1.5, places=6)
+            self.assertEqual(cfg["grass_card_max_height_source"], "ini")
 
             for bad in ("0", "0.05", "3.5", "nan", "abc"):
                 with open(ini, "w", encoding="utf-8") as f:
                     f.write("[track]\ngrass_brightness=%s\n" % bad)
                 with self.assertRaises(ValueError):
                     steam_paths.load_config(root)
+            for bad in ("-0.1", "nan", "inf", "abc"):
+                with open(ini, "w", encoding="utf-8") as f:
+                    f.write("[track]\ngrass_card_max_height=%s\n" % bad)
+                with self.assertRaises(ValueError):
+                    steam_paths.load_config(root)
 
+        bush = {
+            "shader": "ksGrass",
+            "card_height": 1.35,
+            "ac_normals_up": 1.0,
+            "alpha_test": True,
+        }
+        self.assertFalse(bake_layers.is_grass_card(bush))
+        self.assertTrue(bake_layers.is_grass_card(bush, 1.5))
+        self.assertFalse(bake_layers.is_tree_foliage(bush, 1.5))
         self.assertAlmostEqual(bake_layers.grass_card_scale(1.0), 0.8, places=5)
         self.assertAlmostEqual(bake_layers.grass_card_scale(1.25), 1.0, places=5)
         self.assertAlmostEqual(bake_layers.grass_card_scale(0.5), 0.4, places=5)

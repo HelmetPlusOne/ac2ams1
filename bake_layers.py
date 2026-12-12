@@ -31,7 +31,11 @@ import subprocess
 
 import numpy as np
 
-from steam_paths import TEXCONV  # in whichever Steam library has rF2
+from steam_paths import (
+    DEFAULT_GRASS_CARD_MAX_HEIGHT,
+    TEXCONV,
+    validate_grass_card_max_height,
+)
 from parallel import default_jobs, ordered_map
 from convert_track import fit_tex_stem
 CHANNELS = ("R", "G", "B", "A")
@@ -488,21 +492,21 @@ def wants_bake(mat):
 # those figures at 1.0 with the albedo in the texture. So the texture is the
 # lever that works. Anchored to the user's "much darker", not measured.
 GRASS_CARD_TEXTURE = 0.8    # 0.5 far too dark, 0.875 a bit light (user)
+GRASS_CARD_MAX_HEIGHT = DEFAULT_GRASS_CARD_MAX_HEIGHT
 
 
-def is_grass_card(row):
+def is_grass_card(row, max_height=GRASS_CARD_MAX_HEIGHT):
     """Cut-out vegetation that is a grass card rather than a tree or bush.
 
     Same rule as the exporter's: AC authors it with straight-up normals, or
-    it is under a metre tall on an alpha test or grass shader (grass 0.1-0.8
-    m, bushes 0.9-1.7, trees 2.7 and up).
+    it is below ``max_height`` on an alpha test or grass shader.
     """
     if not row:
         return False
     sh = row.get("shader") or ""
     if not (sh in ("ksTree", "ksGrass") or "csp_ksDiffuse" in row.get("props", {})):
         return False
-    if float(row.get("card_height", 99.0)) >= 1.0:
+    if float(row.get("card_height", 99.0)) >= float(max_height):
         return False                    # pines and hedges have up normals too
     return (float(row.get("ac_normals_up", 0.0)) > 0.5
             or "AT" in sh or sh == "ksGrass")
@@ -618,12 +622,12 @@ def road_tarmac_scale(eff_lum, road_brightness=ROAD_BRIGHTNESS,
     return 1.0 if abs(total - 1.0) < 1e-4 else total
 
 
-def is_tree_foliage(row):
+def is_tree_foliage(row, grass_card_max_height=GRASS_CARD_MAX_HEIGHT):
     """Return True when ``row`` is a tree or bush foliage material."""
     if not row or not row.get("render", True):
         return False
     sh = row.get("shader") or ""
-    if row.get("decal") or is_grass_card(row):
+    if row.get("decal") or is_grass_card(row, grass_card_max_height):
         return False
     # Far tree layers (e.g. LA Canyons' bo_tree_far / bo_palms) are flagged as
     # backdrop by the exporter but are still ksTree foliage: keep them under
@@ -1418,6 +1422,9 @@ def main():
                     help="tree/bush foliage texture RGB multiplier [0.1..3.0] (default 1.0)")
     ap.add_argument("--grass-brightness", type=float, default=GRASS_BRIGHTNESS,
                     help="grass card texture RGB multiplier [0.1..3.0] (default 1.0)")
+    ap.add_argument("--grass-card-max-height", type=validate_grass_card_max_height,
+                    default=GRASS_CARD_MAX_HEIGHT,
+                    help="maximum card height in metres to classify foliage as grass (default 1.0)")
     ap.add_argument("--tree-albedo", type=float, default=TREE_ALBEDO,
                     help="max sRGB albedo [0..255] for tree/bush foliage (default 0 disabled)")
     args = ap.parse_args()
@@ -1993,9 +2000,9 @@ def main():
 
     def card_scale(k):
         row = drawn.get(k)
-        if is_grass_card(row):
+        if is_grass_card(row, args.grass_card_max_height):
             return grass_card_scale(args.grass_brightness)
-        if tree_active and is_tree_foliage(row):
+        if tree_active and is_tree_foliage(row, args.grass_card_max_height):
             if args.tree_albedo > 0.0:
                 return tree_foliage_scale(
                     lums.get(k), args.tree_brightness, args.tree_albedo
@@ -2019,9 +2026,13 @@ def main():
         if key not in made:
             made[key] = copies[key]
             if scale != 1.0:
-                kind = ("grass card" if is_grass_card(drawn.get(k))
-                        else "tree foliage" if (tree_active and is_tree_foliage(drawn.get(k)))
-                        else "bright cut-out")
+                if is_grass_card(drawn.get(k), args.grass_card_max_height):
+                    kind = "grass card"
+                elif tree_active and is_tree_foliage(
+                        drawn.get(k), args.grass_card_max_height):
+                    kind = "tree foliage"
+                else:
+                    kind = "bright cut-out"
                 print("   %-18s %s texture x%.2f" % (k[:18], kind, scale))
         data["alpha_ref"][k] = CUTOUT_REF
         if made[key]:
@@ -2249,7 +2260,8 @@ def main():
         tree_copies = {}
         tree_adjusted = 0
         for nm, m in sorted(drawn.items()):
-            if nm in hard or nm in data["alpha_tex"] or not is_tree_foliage(m):
+            if (nm in hard or nm in data["alpha_tex"]
+                    or not is_tree_foliage(m, args.grass_card_max_height)):
                 continue
             tx = m["textures"].get("txDiffuse")
             disk = files.get(tx, tx) if tx else None
