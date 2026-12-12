@@ -622,13 +622,18 @@ def is_tree_foliage(row):
     """Return True when ``row`` is a tree or bush foliage material."""
     if not row or not row.get("render", True):
         return False
-    if row.get("decal") or row.get("backdrop") or is_grass_card(row):
+    sh = row.get("shader") or ""
+    if row.get("decal") or is_grass_card(row):
+        return False
+    # Far tree layers (e.g. LA Canyons' bo_tree_far / bo_palms) are flagged as
+    # backdrop by the exporter but are still ksTree foliage: keep them under
+    # tree_albedo / tree_brightness. Other backdrops stay excluded.
+    if row.get("backdrop") and sh != "ksTree":
         return False
     ac = (row.get("ac_material") or "").lower()
     tx = ((row.get("textures") or {}).get("txDiffuse") or "").lower()
     if "shadow" in ac or "shadow" in tx or "grass" in tx:
         return False
-    sh = row.get("shader") or ""
     if sh == "ksTree":
         return True
     if row.get("alpha_test") or sh in ("ksPerPixelAT", "ksGrass"):

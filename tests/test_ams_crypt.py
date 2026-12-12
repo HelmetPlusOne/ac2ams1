@@ -4001,6 +4001,14 @@ class StandaloneCliTests(unittest.TestCase):
         }
         self.assertTrue(bake_layers.is_tree_foliage(tree_row))
         self.assertFalse(bake_layers.is_tree_foliage(grass_row))
+        # Far ksTree layers flagged backdrop count as trees; other backdrops do not
+        self.assertTrue(bake_layers.is_tree_foliage(
+            dict(tree_row, backdrop=True, ac_material="bo_tree_far")))
+        self.assertFalse(bake_layers.is_tree_foliage({
+            "render": True, "shader": "ksPerPixelAT", "alpha_test": True,
+            "backdrop": True, "ac_material": "treeline_far", "card_height": 20.0,
+            "textures": {"txDiffuse": "treeline.dds"},
+        }))
         self.assertEqual(bake_layers.tree_foliage_scale(80.0, 1.0, 0.0), 1.0)
         self.assertAlmostEqual(bake_layers.tree_foliage_scale(80.0, 1.0, 40.0), 0.5)
         self.assertAlmostEqual(bake_layers.tree_foliage_scale(80.0, 0.8, 40.0), 0.4)

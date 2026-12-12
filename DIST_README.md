@@ -8,6 +8,10 @@ Converted tracks are automatically installed into the `out\` folder next to `ac2
 
 ## Changelog
 
+### TBD
+
+- **Far/backdrop tree layers follow `tree_albedo` / `tree_brightness`**: `ksTree` foliage that the exporter flags as backdrop (e.g. LA Canyons' far pine layer `bo_tree_far` and `bo_palms`) is no longer excluded from tree detection, so `[track] tree_albedo` and `tree_brightness` now darken it like the other trees. Non-`ksTree` backdrops (painted horizons) stay untouched.
+
 ### 10 Dec 2026
 
 - **AMS1 `.Vcr` replay → `.AIW` generation (drag-and-drop & CLI)**: Added `vcr_aiw.py` support for dragging and dropping Automobilista 1 `.Vcr` replay files (`RAMS` v2.01 or `IRSR`) directly onto `ac2ams1.exe` (or running `ac2ams1.exe vcr_aiw <replay.Vcr>`). Auto-locates the referenced `.SCN` track folder (including installed Steam `Automobilista\GameData\Locations` and `out\`), loads `.GMT` road/wall geometry classified by material prefixes (independent of any existing `.AIW`), prints a VCR summary (track, duration, cars, detected laps), averages complete laps into a smooth trajectory (with trailing bounce/reversal trimming on open stages), synthesizes up to `36` road/wall-checked starting grid spots (with a CLI warning if fewer fit), writes `<replay_name>.AIW` next to the `.Vcr`, and prints installation instructions.
