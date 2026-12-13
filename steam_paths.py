@@ -43,6 +43,7 @@ DEFAULT_TRACK_SPLIT_DISTANCE_KM = "auto"
 MIN_TRACK_SPLIT_DISTANCE_KM = 0.25
 DEFAULT_TRACK_SPLIT_CROP_DISTANCE_M = 400.0
 MIN_TRACK_SPLIT_CROP_DISTANCE_M = 50.0
+DEFAULT_TRACK_SPLIT_OUTPUT_PARTS = "all"
 
 
 def validate_track_split_distance_km(value):
@@ -92,6 +93,83 @@ def validate_track_split_crop_distance_m(value):
             % (MIN_TRACK_SPLIT_CROP_DISTANCE_M, value)
         )
     return num
+
+
+def validate_track_split_output_parts(value):
+    """Validate track_split_output_parts: 'all', a part number, or an inclusive range."""
+    if isinstance(value, bool):
+        raise ValueError(
+            "track_split_output_parts must be 'all', a positive part number, or a range such as '2-5', got %r"
+            % value
+        )
+    if isinstance(value, int):
+        if value < 1:
+            raise ValueError(
+                "track_split_output_parts must be 'all', a positive part number, or a range such as '2-5', got %r"
+                % value
+            )
+        return str(value)
+    if not isinstance(value, str):
+        raise ValueError(
+            "track_split_output_parts must be 'all', a positive part number, or a range such as '2-5', got %r"
+            % value
+        )
+    raw = value.strip()
+    if raw.lower() == "all":
+        return "all"
+    if raw.isdigit():
+        part = int(raw)
+        if part < 1:
+            raise ValueError(
+                "track_split_output_parts must be 'all', a positive part number, or a range such as '2-5', got %r"
+                % value
+            )
+        return str(part)
+    match = re.fullmatch(r"(\d+)\s*-\s*(\d+)", raw)
+    if not match:
+        raise ValueError(
+            "track_split_output_parts must be 'all', a positive part number, or a range such as '2-5', got %r"
+            % value
+        )
+    start = int(match.group(1))
+    end = int(match.group(2))
+    if start < 1 or end < 1 or start > end:
+        raise ValueError(
+            "track_split_output_parts must be 'all', a positive part number, or a valid ascending range such as '2-5', got %r"
+            % value
+        )
+    if start == end:
+        return str(start)
+    return "%d-%d" % (start, end)
+
+
+def resolve_track_split_output_parts(value, total_parts):
+    """Resolve a validated output-part setting to 1-based part numbers."""
+    canonical = validate_track_split_output_parts(value)
+    total = int(total_parts)
+    if total < 1:
+        raise ValueError("cannot resolve track_split_output_parts: track produced no split parts")
+    if canonical == "all":
+        return list(range(1, total + 1))
+    if "-" not in canonical:
+        part = int(canonical)
+        if part > total:
+            raise ValueError(
+                "track_split_output_parts=%s requests a part outside the generated range 1-%d"
+                % (canonical, total)
+            )
+        return [part]
+    start_text, end_text = canonical.split("-", 1)
+    start = int(start_text)
+    end = int(end_text)
+    if start > total or end > total:
+        raise ValueError(
+            "track_split_output_parts=%s requests parts outside the generated range 1-%d"
+            % (canonical, total)
+        )
+    return list(range(start, end + 1))
+
+
 DEFAULT_SURFACE_ALBEDO = 115.0
 DEFAULT_CUTOUT_ALBEDO = 115.0
 DEFAULT_GROUND_ALBEDO = 115.0
@@ -127,6 +205,7 @@ TRACK_CONFIG_DEFAULTS = {
     "grass_albedo": DEFAULT_GRASS_ALBEDO,
     "track_split_distance_km": DEFAULT_TRACK_SPLIT_DISTANCE_KM,
     "track_split_crop_distance_m": DEFAULT_TRACK_SPLIT_CROP_DISTANCE_M,
+    "track_split_output_parts": DEFAULT_TRACK_SPLIT_OUTPUT_PARTS,
 }
 
 
@@ -566,6 +645,8 @@ def load_config(base_dir=None):
         "track_split_distance_km_source": "default",
         "track_split_crop_distance_m": DEFAULT_TRACK_SPLIT_CROP_DISTANCE_M,
         "track_split_crop_distance_m_source": "default",
+        "track_split_output_parts": DEFAULT_TRACK_SPLIT_OUTPUT_PARTS,
+        "track_split_output_parts_source": "default",
     }
     if not os.path.isfile(ini_path):
         return result
@@ -748,6 +829,14 @@ def load_config(base_dir=None):
             raise ValueError("[track] %s" % exc) from exc
         result["track_split_crop_distance_m"] = crop_val
         result["track_split_crop_distance_m_source"] = "ini"
+    if parser.has_option("track", "track_split_output_parts"):
+        raw = parser.get("track", "track_split_output_parts").strip()
+        try:
+            output_val = validate_track_split_output_parts(raw)
+        except ValueError as exc:
+            raise ValueError("[track] %s" % exc) from exc
+        result["track_split_output_parts"] = output_val
+        result["track_split_output_parts_source"] = "ini"
     return result
 
 

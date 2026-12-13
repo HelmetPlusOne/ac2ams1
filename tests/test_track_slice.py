@@ -411,6 +411,46 @@ class TrackSliceTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     steam_paths.load_config(td)
 
+    def test_track_split_output_parts_ini_validation_and_resolution(self):
+        import steam_paths
+        with tempfile.TemporaryDirectory() as td:
+            cfg_def = steam_paths.load_config(td)
+            self.assertEqual(cfg_def["track_split_output_parts"], "all")
+            self.assertEqual(cfg_def["track_split_output_parts_source"], "default")
+
+            ini = os.path.join(td, steam_paths.INI_NAME)
+            for raw, canonical in (("all", "all"), ("2", "2"),
+                                   ("2-5", "2-5"), (" 3 - 4 ", "3-4"), ("4-4", "4")):
+                with open(ini, "w", encoding="utf-8") as f:
+                    f.write("[track]\ntrack_split_output_parts=%s\n" % raw)
+                cfg = steam_paths.load_config(td)
+                self.assertEqual(cfg["track_split_output_parts"], canonical)
+                self.assertEqual(cfg["track_split_output_parts_source"], "ini")
+
+            self.assertEqual(
+                steam_paths.resolve_track_split_output_parts("all", 5),
+                [1, 2, 3, 4, 5],
+            )
+            self.assertEqual(
+                steam_paths.resolve_track_split_output_parts("2", 5),
+                [2],
+            )
+            self.assertEqual(
+                steam_paths.resolve_track_split_output_parts("2-5", 5),
+                [2, 3, 4, 5],
+            )
+
+            for bad in ("0", "-1", "1-0", "5-2", "2,4", "many", "-"):
+                with open(ini, "w", encoding="utf-8") as f:
+                    f.write("[track]\ntrack_split_output_parts=%s\n" % bad)
+                with self.assertRaises(ValueError):
+                    steam_paths.load_config(td)
+
+            with self.assertRaises(ValueError):
+                steam_paths.resolve_track_split_output_parts("6", 5)
+            with self.assertRaises(ValueError):
+                steam_paths.resolve_track_split_output_parts("2-6", 5)
+
 
 if __name__ == "__main__":
     unittest.main()
