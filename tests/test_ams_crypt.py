@@ -4079,6 +4079,8 @@ class StandaloneCliTests(unittest.TestCase):
             return bytes(raw)
 
         # 1) Solar direction sanity (Spa-Francorchamps 50.44 N, July 1, 08:00 -> ~36.5 deg elev).
+        self.assertEqual(shadow_bake.DEFAULT_NORTH_DIR, 0.0)
+        self.assertIn("NorthDirection = 0", finalize_track.GDB)
         sun_vec, eff_elev, azim, raw_elev = shadow_bake.sun_direction("08:00")
         self.assertAlmostEqual(sum(c * c for c in sun_vec), 1.0, places=5)
         self.assertGreater(eff_elev, 30.0)

@@ -102,7 +102,7 @@ GDB = """{layout}
   RaceStart = {hour}
 
   Latitude = {latitude:.2f}
-  NorthDirection = 270
+  NorthDirection = 0
   Altitude = 0
   RaceDate = July 1
 

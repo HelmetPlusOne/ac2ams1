@@ -24,7 +24,7 @@ import gmt_rf1
 import steam_paths
 
 DEFAULT_LATITUDE = steam_paths.DEFAULT_TRACK_LATITUDE  # 50.44 deg N (Spa-Francorchamps)
-DEFAULT_NORTH_DIR = 270.0
+DEFAULT_NORTH_DIR = 0.0
 JULY_1_DAY_OF_YEAR = 182
 MIN_BAKE_SUN_ELEV_DEG = 15.0
 
@@ -60,7 +60,8 @@ def sun_direction(track_time=steam_paths.DEFAULT_TRACK_TIME,
 
     Uses standard solar geometry for ``track_time`` (``HH:MM``) on
     ``day_of_year`` (182 = July 1) at ``latitude`` (default 50.44 deg N,
-    Circuit de Spa-Francorchamps) and ``north_dir`` (default 270 deg).
+    Circuit de Spa-Francorchamps) and ``north_dir`` (default 0 deg, matching
+    AMS1's ``SRPL_SKY3_DOME1.GMT`` / ``SRPL_SKY02.VSH`` baked ``NORTH=0``).
 
     Returns ``(sun_vec_xyz, eff_elev_deg, azim_deg, raw_elev_deg)``.
     """

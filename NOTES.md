@@ -136,7 +136,7 @@ Verified directly against AMS1's `GameData\Shared\coreshaders.mas` (`PS20_BLINND
 - `L2BUMPSPECMAPT0` and `L2BUMPSPECMAPT0MULT1CUSTOM` apply `DIFFUSE_LIGHTING_SCALE = 2.0`, so
   AMS1 keeps its calibrated `115` albedo caps (`surface_albedo`, `cutout_albedo`, `ground_albedo`)
   and `tree_albedo=0` default, and retains `Light=FDirect01` in `.scn` (driven dynamically by `.gdb`
-  `Latitude = 50.44`, `NorthDirection = 270`, `RaceDate = July 1`, and `track_time`).
+  `Latitude = 50.44`, `NorthDirection = 0`, `RaceDate = July 1`, and `track_time`).
 - `finalize_track.py` converts staged GMTs to unencrypted AMS1/rF1 v2.20 first, runs
   `shadow_bake.bake_staged_shadows()` on the unencrypted GMTs and DDS alpha maps (with selective
   budgeted mesh subdivision and global-index 32-byte `FaceData` rebuild when retained), and then
