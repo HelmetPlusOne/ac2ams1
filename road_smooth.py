@@ -30,7 +30,7 @@ import numpy as np
 
 import gmt_rf1
 
-DEFAULT_SIGMA = 4.0
+DEFAULT_SIGMA = 2.0
 RADIUS_MULT = 2.5
 MAX_NEIGHBOR_DY = 1.5
 MAX_NEIGHBOR_DY_CAP = 3.5

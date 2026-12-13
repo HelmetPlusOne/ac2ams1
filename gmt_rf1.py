@@ -118,7 +118,12 @@ def _tex_filename_lower(tex_raw):
     return tex_raw[:64].split(b"\x00", 1)[0].decode("ascii", errors="replace").strip().lower()
 
 
-def _map_material_for_ams1(rf2_shader, textures, drop_flat_tangents=False):
+D3DBLEND_SRCALPHA = 5
+D3DBLEND_INVSRCALPHA = 6
+
+
+def _map_material_for_ams1(rf2_shader, textures, drop_flat_tangents=False,
+                           use_rz_shadow_shader=False, src_blend=2, dst_blend=1):
     """Map an rF2 shader and its textures to AMS1's 3-level shader set.
 
     Returns (has_bump, uv_perm, shader_levels) where:
@@ -131,8 +136,29 @@ def _map_material_for_ams1(rf2_shader, textures, drop_flat_tangents=False):
     ``_flat_nm.dds`` — e.g. alpha-tested foliage/fence cutouts) are downgraded
     to ``L2DIFFUSET0`` (which AMS1 natively alpha-tests via ColorKey 0x80),
     dropping the unused 24 B/vertex UVTangents block.
+
+    When ``use_rz_shadow_shader`` is True and the material is alpha-blended
+    (``SrcAlpha`` / ``InvSrcAlpha``, no ColorKey alpha test), maps L2 to
+    Reiza's native ``RZSHADOWSHADER`` (``PShadeDecl``, 1 diffuse stage) so
+    baked AC shadow/AO decals automatically match AMS1's ambient shadow tint
+    and fade out at dusk/night and under trackside omni lights.
     """
     shader = rf2_shader.strip().upper()
+
+    if (use_rz_shadow_shader
+            and textures
+            and src_blend == D3DBLEND_SRCALPHA
+            and dst_blend == D3DBLEND_INVSRCALPHA):
+        base = textures[0]
+        base_flags = struct.unpack_from("<I", base, 64)[0]
+        if not (base_flags & TEX_FLAG_COLOR_KEY):
+            uv_perm = (_tex_stage(base, 0), 1, 2, 3)
+            levels = [
+                ("L0DIFFUSET0", [(base, 0)]),
+                ("L1DIFFUSET0", [(base, 0)]),
+                ("RZSHADOWSHADER", [(base, 0)]),
+            ]
+            return False, uv_perm, levels
 
     if shader == "L2BUMPSPECMAPT0XT1" and len(textures) >= 4:
         # rF2 L2BUMPSPECMAPT0XT1 does not exist in AMS1 coreshaders.mas.
@@ -648,7 +674,7 @@ def _bbox_corners(bbox_min, bbox_max):
 
 def convert_rf2_to_rf1(data, label="GMT", mesh_coarsening=0.0,
                        include_faces=True, drop_flat_tangents=False,
-                       max_face_span=None):
+                       max_face_span=None, use_rz_shadow_shader=False):
     """Convert raw rF2 GMT v2.52 bytes to AMS1/rF1 GMT v2.20 bytes.
 
     Already-converted rF1 GMT v2.20 inputs are returned unchanged.
@@ -658,6 +684,8 @@ def convert_rf2_to_rf1(data, label="GMT", mesh_coarsening=0.0,
     cutouts are downgraded to ``L2DIFFUSET0`` without UVTangents.
     When ``max_face_span`` is set (meters), oversized collision faces whose XZ
     span exceeds it are omitted from FaceData.
+    When ``use_rz_shadow_shader`` is True, alpha-blended shadow/AO decals are
+    mapped to Reiza's native ``RZSHADOWSHADER``.
     """
     if is_rf1_gmt(data):
         return data
@@ -735,7 +763,9 @@ def convert_rf2_to_rf1(data, label="GMT", mesh_coarsening=0.0,
             textures.append(tex_raw)
             pos += RF2_TEXTURE_SIZE
         has_bump, uv_perm, levels = _map_material_for_ams1(
-            rf2_shader, textures, drop_flat_tangents=drop_flat_tangents)
+            rf2_shader, textures, drop_flat_tangents=drop_flat_tangents,
+            use_rz_shadow_shader=use_rz_shadow_shader,
+            src_blend=src_blend, dst_blend=dst_blend)
         materials.append({
             "name": m_name,
             "flags": m_flags,
@@ -1183,15 +1213,182 @@ def gmt_triangles_xyz(path):
     return None
 
 
+def _make_box_proxy_geometry(bmin, bmax):
+    """Return ``(verts, vnorms, uvs, tris)`` for a closed 12-triangle AABB."""
+    x0, y0, z0 = (float(bmin[0]), float(bmin[1]), float(bmin[2]))
+    x1, y1, z1 = (float(bmax[0]), float(bmax[1]), float(bmax[2]))
+    # Ensure non-degenerate thickness so shadow projection never collapses.
+    if x1 - x0 < 0.05:
+        cx = 0.5 * (x0 + x1)
+        x0, x1 = cx - 0.025, cx + 0.025
+    if y1 - y0 < 0.05:
+        cy = 0.5 * (y0 + y1)
+        y0, y1 = cy - 0.025, cy + 0.025
+    if z1 - z0 < 0.05:
+        cz = 0.5 * (z0 + z1)
+        z0, z1 = cz - 0.025, cz + 0.025
+    verts = [
+        (x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0),
+        (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1),
+    ]
+    # Left-handed DirectX clockwise winding matching make_mesh_rf1_gmt outward normals.
+    tris = [
+        (0, 3, 2), (0, 2, 1),  # -Z
+        (4, 5, 6), (4, 6, 7),  # +Z
+        (0, 4, 7), (0, 7, 3),  # -X
+        (1, 2, 6), (1, 6, 5),  # +X
+        (3, 7, 6), (3, 6, 2),  # +Y
+        (0, 1, 5), (0, 5, 4),  # -Y
+    ]
+    inv_sqrt3 = 1.0 / (3.0 ** 0.5)
+    vnorms = [
+        (-inv_sqrt3, -inv_sqrt3, -inv_sqrt3),
+        (inv_sqrt3, -inv_sqrt3, -inv_sqrt3),
+        (inv_sqrt3, inv_sqrt3, -inv_sqrt3),
+        (-inv_sqrt3, inv_sqrt3, -inv_sqrt3),
+        (-inv_sqrt3, -inv_sqrt3, inv_sqrt3),
+        (inv_sqrt3, -inv_sqrt3, inv_sqrt3),
+        (inv_sqrt3, inv_sqrt3, inv_sqrt3),
+        (-inv_sqrt3, inv_sqrt3, inv_sqrt3),
+    ]
+    uvs = [(0.0, 0.0)] * 8
+    return verts, vnorms, uvs, tris
+
+
+def build_shadow_proxy_rf1_gmt(src_path, proxy_name, target_max_tris=600,
+                               min_cell=0.5, texture="_invisible.dds",
+                               lod_out=500.0):
+    """Build a low-poly AMS1/rF1 ``ShadowObject`` proxy GMT from ``src_path``.
+
+    Uses fast adaptive Rossignac-Borrel vertex-clustering decimation to shrink
+    high-poly bridges, grandstands, and pit buildings down to ``<= target_max_tris``
+    while preserving 3D openings (such as bridge undersides and overhangs).
+    Returns ``(gmt_bytes, tri_count)`` or ``None`` if ``src_path`` has no geometry.
+    """
+    geom = gmt_triangles_xyz(src_path)
+    if geom is None or _np is None:
+        return None
+    pos, tris = geom
+    if len(pos) < 3 or len(tris) == 0:
+        return None
+
+    pos64 = pos.astype(_np.float64, copy=False)
+    bmin = pos64.min(axis=0)
+    bmax = pos64.max(axis=0)
+    extent = bmax - bmin
+    max_ext = float(max(float(extent.max()), 1.0))
+
+    max_tris = max(12, int(target_max_tris))
+    cell = max(float(min_cell), max_ext / 16.0)
+    best_verts = None
+    best_tris = None
+
+    for _attempt in range(8):
+        grid = _np.floor((pos64 - bmin) / cell).astype(_np.int64)
+        uniq_cells, inv = _np.unique(grid, axis=0, return_inverse=True)
+        n_cells = len(uniq_cells)
+        if n_cells < 3:
+            cell *= 0.5
+            if cell < 0.15:
+                break
+            continue
+
+        mapped = inv[tris]
+        non_degen = (
+            (mapped[:, 0] != mapped[:, 1])
+            & (mapped[:, 1] != mapped[:, 2])
+            & (mapped[:, 2] != mapped[:, 0])
+        )
+        valid_tris = mapped[non_degen]
+        if len(valid_tris) == 0:
+            cell *= 0.5
+            if cell < 0.15:
+                break
+            continue
+
+        # Canonicalize each triangle's cyclic vertex order (preserving winding)
+        # so exact duplicate triangles collapse cleanly.
+        c0 = valid_tris[:, 0]
+        c1 = valid_tris[:, 1]
+        c2 = valid_tris[:, 2]
+        m1 = (c1 < c0) & (c1 <= c2)
+        m2 = (c2 < c0) & (c2 < c1)
+        canon = valid_tris.copy()
+        if _np.any(m1):
+            canon[m1] = _np.stack((c1[m1], c2[m1], c0[m1]), axis=1)
+        if _np.any(m2):
+            canon[m2] = _np.stack((c2[m2], c0[m2], c1[m2]), axis=1)
+        dedup = _np.unique(canon, axis=0)
+
+        if len(dedup) <= max_tris:
+            best_tris = dedup
+            counts = _np.bincount(inv, minlength=n_cells).astype(_np.float64)
+            counts[counts == 0.0] = 1.0
+            cx = _np.bincount(inv, weights=pos64[:, 0], minlength=n_cells) / counts
+            cy = _np.bincount(inv, weights=pos64[:, 1], minlength=n_cells) / counts
+            cz = _np.bincount(inv, weights=pos64[:, 2], minlength=n_cells) / counts
+            best_verts = _np.stack((cx, cy, cz), axis=1)
+            break
+
+        # Keep coarsening until triangle count fits within target_max_tris.
+        counts = _np.bincount(inv, minlength=n_cells).astype(_np.float64)
+        counts[counts == 0.0] = 1.0
+        cx = _np.bincount(inv, weights=pos64[:, 0], minlength=n_cells) / counts
+        cy = _np.bincount(inv, weights=pos64[:, 1], minlength=n_cells) / counts
+        cz = _np.bincount(inv, weights=pos64[:, 2], minlength=n_cells) / counts
+        best_verts = _np.stack((cx, cy, cz), axis=1)
+        best_tris = dedup
+        cell *= 1.4
+
+    if best_verts is None or best_tris is None or len(best_tris) == 0:
+        verts, vnorms, uvs, tri_list = _make_box_proxy_geometry(bmin, bmax)
+    else:
+        # Compact to referenced vertices only and verify 16-bit index budget.
+        used, remap = _np.unique(best_tris.reshape(-1), return_inverse=True)
+        compact_verts = best_verts[used]
+        compact_tris = remap.reshape(-1, 3)
+        if len(compact_verts) > 65000:
+            verts, vnorms, uvs, tri_list = _make_box_proxy_geometry(bmin, bmax)
+        else:
+            p0 = compact_verts[compact_tris[:, 0]]
+            p1 = compact_verts[compact_tris[:, 1]]
+            p2 = compact_verts[compact_tris[:, 2]]
+            fn = -_np.cross(p1 - p0, p2 - p0)
+            vnorm_acc = _np.zeros_like(compact_verts)
+            for col in range(3):
+                _np.add.at(vnorm_acc, compact_tris[:, col], fn)
+            nlen = _np.linalg.norm(vnorm_acc, axis=1, keepdims=True)
+            zero_n = (nlen[:, 0] <= 1e-12)
+            nlen = _np.where(nlen <= 1e-12, 1.0, nlen)
+            vnorm_acc /= nlen
+            if _np.any(zero_n):
+                vnorm_acc[zero_n] = (0.0, 1.0, 0.0)
+            verts = [tuple(float(c) for c in row) for row in compact_verts]
+            vnorms = [tuple(float(c) for c in row) for row in vnorm_acc]
+            uvs = [(0.0, 0.0)] * len(verts)
+            tri_list = [
+                (int(t[0]), int(t[1]), int(t[2])) for t in compact_tris
+            ]
+
+    gmt_bytes = make_mesh_rf1_gmt(
+        proxy_name, verts, vnorms, uvs, tri_list,
+        texture=texture, mat_name=proxy_name,
+        include_faces=True, lod_out=float(lod_out),
+    )
+    return gmt_bytes, len(tri_list)
+
+
 def convert_file(path, mesh_coarsening=0.0, include_faces=True,
-                 drop_flat_tangents=False, max_face_span=None):
+                 drop_flat_tangents=False, max_face_span=None,
+                 use_rz_shadow_shader=False):
     """Convert a GMT file on disk from rF2 v2.52 to AMS1/rF1 v2.20 in place."""
     with open(path, "rb") as f:
         original = f.read()
     converted = convert_rf2_to_rf1(
         original, label=path, mesh_coarsening=mesh_coarsening,
         include_faces=include_faces, drop_flat_tangents=drop_flat_tangents,
-        max_face_span=max_face_span)
+        max_face_span=max_face_span,
+        use_rz_shadow_shader=use_rz_shadow_shader)
     if converted is not original:
         with open(path, "wb") as f:
             f.write(converted)

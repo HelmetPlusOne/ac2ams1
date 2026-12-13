@@ -141,10 +141,12 @@ Verified directly against AMS1's `GameData\Shared\coreshaders.mas` (`PS20_BLINND
   `shadow_bake.bake_staged_shadows()` on the unencrypted GMTs and DDS alpha maps (with selective
   budgeted mesh subdivision and global-index 32-byte `FaceData` rebuild when retained), and then
   encrypts all GMT/DDS assets via `ams_crypt.encrypt_assets()`.
-- `track_shadows=baked` (default) bakes all trackside shadows (including bridges) into vertex
-  colors, sets `ShadowReceiver=False` on road/ground (stripping visual road `FaceData`/`NormalData`),
-  and assigns live `ShadowCaster=(Dynamic, Solid, 64, 64)` to overhead bridges/gantries (`<= 30`,
-  prioritized first) and near-track opaque buildings/structures (`<= 50` total) so cars darken
-  dynamically without touching baked tarmac. `track_shadows=baked_and_cars` additionally sets
-  `ShadowReceiver=True` on road/ground (`<= 220`, keeping road `FaceData`) for live car shadows on
-  the road and skips live overhead bridge casters (`<= 30`) from static baking.
+- `track_shadows=baked` (default) keeps `ShadowReceiver=True` on road/ground (`<= 600`, retaining
+  road `FaceData` for live AMS1 `L2ShadowProjectAmbient` car shadows), assigns live size-adaptive
+  `Dynamic, Solid` casters (`128x128`–`512x512`, offloaded to low-poly `ShadowObject` proxies for
+  meshes `> 2,500` tris) to overhead bridges/gantries (`<= 30`, prioritized first) and near-track
+  opaque buildings/structures (`<= 50` total) while skipping those live casters from static baking,
+  and bakes all remaining trackside shadows into vertex colors with `MaxShadowRange=(500.0)`.
+  `track_shadows=full` promotes overhead bridges and near-track structures to `Dynamic, Solid`
+  alongside up to `<= 300` size-adaptive `Static` casters (`64–512` Solid, `128–256` Texture,
+  radius `<= 200m`). Alpha-blended AC shadow/AO decals are mapped to Reiza's native `RZSHADOWSHADER`.

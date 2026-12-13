@@ -773,9 +773,9 @@ class StandaloneCliTests(unittest.TestCase):
             self.assertEqual(cfg["texture_scale_source"], "default")
             self.assertEqual(cfg["texture_scale_min_size"], 1024)
             self.assertEqual(cfg["texture_scale_min_size_source"], "default")
-            self.assertEqual(cfg["road_smoothness"], 0.5)
+            self.assertEqual(cfg["road_smoothness"], 0.25)
             self.assertEqual(cfg["road_smoothness_source"], "default")
-            self.assertEqual(cfg["road_smooth_sigma"], 4.0)
+            self.assertEqual(cfg["road_smooth_sigma"], 2.0)
             self.assertEqual(cfg["mesh_coarsening"], 0.0)
             self.assertEqual(cfg["mesh_coarsening_source"], "default")
             self.assertNotIn("strip_unused_gmt_data", cfg)
@@ -793,7 +793,7 @@ class StandaloneCliTests(unittest.TestCase):
                     "texture_scale=0.25 # quarter\n"
                     "road_smoothness=0\n"
                     "mesh_coarsening=0.6\n"
-                    "track_shadows=baked_and_cars\n"
+                    "track_shadows=full\n"
                     "track_time=15:30\n"
                 )
             cfg = steam_paths.load_config(root)
@@ -807,7 +807,7 @@ class StandaloneCliTests(unittest.TestCase):
             self.assertEqual(cfg["road_smooth_sigma"], 0.0)
             self.assertEqual(cfg["mesh_coarsening"], 0.6)
             self.assertEqual(cfg["mesh_coarsening_source"], "ini")
-            self.assertEqual(cfg["track_shadows"], "baked_and_cars")
+            self.assertEqual(cfg["track_shadows"], "full")
             self.assertEqual(cfg["track_shadows_source"], "ini")
             self.assertEqual(cfg["track_time"], "15:30")
             self.assertEqual(cfg["track_time_source"], "ini")
@@ -884,8 +884,8 @@ class StandaloneCliTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     steam_paths.load_config(root)
 
-            # Invalid track_shadows mode (including removed compact) raises ValueError.
-            for bad in ("compact", "ultra", "on", ""):
+            # Invalid track_shadows mode (including removed compact / baked_and_cars) raises ValueError.
+            for bad in ("compact", "baked_and_cars", "ultra", "on", ""):
                 with open(ini, "w", encoding="utf-8") as f:
                     f.write("[track]\ntrack_shadows=%s\n" % bad)
                 with self.assertRaises(ValueError):
@@ -1564,17 +1564,17 @@ class StandaloneCliTests(unittest.TestCase):
             with mock.patch("ams_crypt.encrypt_assets", side_effect=fake_encrypt_assets):
                 with mock.patch.object(sys, "argv", ["finalize_track.py", out_dir, "--track-shadows", "baked"]):
                     finalize_track.main()
-                with mock.patch.object(sys, "argv", ["finalize_track.py", out_dir, "--track-shadows", "baked_and_cars"]):
+                with mock.patch.object(sys, "argv", ["finalize_track.py", out_dir, "--track-shadows", "full"]):
                     finalize_track.main()
                 with mock.patch.object(sys, "argv", ["finalize_track.py", out_dir, "--track-shadows", "off"]):
                     finalize_track.main()
 
-            # baked strips visual road & tree FaceData; drop_flat_tangents always True
-            self.assertNotIn("vis_road.gmt", recorded[0][0])
+            # baked keeps ShadowReceiver=True visual road FaceData for live car shadows; strips tree FaceData
+            self.assertIn("vis_road.gmt", recorded[0][0])
             self.assertNotIn("tree.gmt", recorded[0][0])
             self.assertIn("xfinish.gmt", recorded[0][0])
             self.assertTrue(recorded[0][1])
-            # baked_and_cars keeps ShadowReceiver=True visual road FaceData for live car shadows
+            # full keeps ShadowReceiver=True visual road FaceData too
             self.assertIn("vis_road.gmt", recorded[1][0])
             self.assertNotIn("tree.gmt", recorded[1][0])
             self.assertTrue(recorded[1][1])
@@ -1582,6 +1582,11 @@ class StandaloneCliTests(unittest.TestCase):
             self.assertNotIn("vis_road.gmt", recorded[2][0])
             self.assertNotIn("tree.gmt", recorded[2][0])
             self.assertTrue(recorded[2][1])
+
+            # MaxShadowRange=(500.00) is written to .scn in AMS1 modes.
+            scn_path = os.path.join(out_dir, "ams1", "sample_strip", "sample_strip", "sample_strip.scn")
+            with open(scn_path, encoding="utf-8") as sf:
+                self.assertIn("MaxShadowRange=(500.00)", sf.read())
 
     def test_drop_flat_tangents_downgrades_dummy_bump_cutouts_to_diffuse(self):
         # Alpha-tested tree cutout with neutral _flat_spec.dds + _flat_nm.dds.
@@ -1697,36 +1702,46 @@ class StandaloneCliTests(unittest.TestCase):
         }
         cutouts = {"tree_01": 191}
 
-        # Road receives shadows in baked_and_cars/off/full, NOT in baked (no car shadows on road).
-        # Non-ground huts/trees never receive shadows in any mode.
-        self.assertFalse(finalize_track.is_shadow_receiver(road_meta, {"render": True, "physical": True}, "baked"))
-        self.assertTrue(finalize_track.is_shadow_receiver(road_meta, {"render": True, "physical": True}, "baked_and_cars"))
+        # Road receives shadows in baked/off/full; non-ground huts/trees never receive shadows.
+        self.assertTrue(finalize_track.is_shadow_receiver(road_meta, {"render": True, "physical": True}, "baked"))
         self.assertTrue(finalize_track.is_shadow_receiver(road_meta, {"render": True, "physical": True}, "off"))
         self.assertTrue(finalize_track.is_shadow_receiver(road_meta, {"render": True, "physical": True}, "full"))
-        self.assertFalse(finalize_track.is_shadow_receiver(tree_meta, {"render": True, "physical": False}, "baked_and_cars"))
-        self.assertFalse(finalize_track.is_shadow_receiver(hut_meta, {"render": True, "physical": False}, "baked_and_cars"))
+        self.assertFalse(finalize_track.is_shadow_receiver(tree_meta, {"render": True, "physical": False}, "baked"))
+        self.assertFalse(finalize_track.is_shadow_receiver(hut_meta, {"render": True, "physical": False}, "baked"))
         self.assertFalse(finalize_track.is_shadow_receiver(hut_meta, {"render": True, "physical": False}, "full"))
 
-        # baked / baked_and_cars / off do not assign static casters in shadow_caster();
+        # baked / off do not assign static casters in shadow_caster();
         # dynamic bridge/structure casters are added separately.
         self.assertIsNone(finalize_track.shadow_caster(tree_meta, cutouts, mode="baked", radius=15.0, tris=200))
         self.assertIsNone(finalize_track.shadow_caster(hut_meta, cutouts, mode="baked", radius=15.0, tris=200))
-        self.assertIsNone(finalize_track.shadow_caster(hut_meta, cutouts, mode="baked_and_cars", radius=15.0, tris=200))
         self.assertIsNone(finalize_track.shadow_caster(hut_meta, cutouts, mode="off", radius=15.0, tris=200))
 
-        # Full enables opaque Solid and alpha-tested Texture casters up to 150 m at 64x64.
-        self.assertEqual(finalize_track.shadow_caster(hut_meta, cutouts, mode="full", radius=40.0, tris=500), ("Solid", 64))
-        self.assertEqual(finalize_track.shadow_caster(tree_meta, cutouts, mode="full", radius=40.0, tris=500), ("Texture", 64))
-        self.assertIsNone(finalize_track.shadow_caster(tree_meta, cutouts, mode="full", radius=200.0, tris=500))
+        # Full enables size-adaptive Solid (64-512) and Texture (128-256) casters up to 200 m.
+        self.assertEqual(finalize_track.shadow_caster(hut_meta, cutouts, mode="full", radius=10.0, tris=200), ("Solid", 64))
+        self.assertEqual(finalize_track.shadow_caster(hut_meta, cutouts, mode="full", radius=20.0, tris=300), ("Solid", 128))
+        self.assertEqual(finalize_track.shadow_caster(hut_meta, cutouts, mode="full", radius=40.0, tris=500), ("Solid", 256))
+        self.assertEqual(finalize_track.shadow_caster(hut_meta, cutouts, mode="full", radius=85.0, tris=500), ("Solid", 512))
+        self.assertEqual(finalize_track.shadow_caster(tree_meta, cutouts, mode="full", radius=18.0, tris=500), ("Texture", 128))
+        self.assertEqual(finalize_track.shadow_caster(tree_meta, cutouts, mode="full", radius=40.0, tris=500), ("Texture", 256))
+        self.assertIsNone(finalize_track.shadow_caster(tree_meta, cutouts, mode="full", radius=220.0, tris=500))
 
-        # ShadowCaster tag formatting supports both Static and Dynamic tuples.
+        # AMS1-tuned budgets & range.
+        self.assertEqual(finalize_track.DEFAULT_MAX_SHADOW_RANGE, 500.0)
+        self.assertEqual(finalize_track.MAX_SHADOW_RECEIVERS, 600)
+        self.assertEqual(finalize_track.FULL_SHADOW_MAX_CASTERS, 300)
+
+        # ShadowCaster and ShadowObject tag formatting support Static and Dynamic tuples.
         self.assertEqual(
-            finalize_track.format_shadow_caster(("Solid", 64, "Dynamic")),
-            "ShadowCaster=(Dynamic, Solid, 64, 64)",
+            finalize_track.format_shadow_caster(("Solid", 256, "Dynamic")),
+            "ShadowCaster=(Dynamic, Solid, 256, 256)",
         )
         self.assertEqual(
-            finalize_track.format_shadow_caster(("Texture", 64)),
-            "ShadowCaster=(Static, Texture, 64, 64)",
+            finalize_track.format_shadow_caster(("Texture", 128)),
+            "ShadowCaster=(Static, Texture, 128, 128)",
+        )
+        self.assertEqual(
+            finalize_track.format_shadow_object(("Solid", 256, "Dynamic")),
+            "ShadowObject=(Dynamic, Solid, 256, 256)",
         )
 
         # Distance LOD culling: grass=250m, tree=800m, small prop=600m, road=0 (full range).
@@ -3962,7 +3977,7 @@ class StandaloneCliTests(unittest.TestCase):
 
             # Grouped check_setup output separates CLI, INI, and defaults
             with open(ini, "w", encoding="utf-8") as f:
-                f.write("[track]\nroad_brightness=2.0\ntree_brightness=1.0\n")
+                f.write("[track]\nroad_brightness=2.0\ntree_brightness=1.0\nroad_smoothness=0.25\n")
             buf = io.StringIO()
             with mock.patch.object(steam_paths, "APP_DIR", root), \
                  contextlib.redirect_stdout(buf):
@@ -3974,7 +3989,19 @@ class StandaloneCliTests(unittest.TestCase):
             self.assertIn("(from INI)", out)
             self.assertIn("road_brightness=2.0", out)
             self.assertIn("tree_brightness=1.0 (default)", out)
+            self.assertIn("road_smoothness=0.25 (default)", out)
             self.assertIn("(defaults)", out)
+
+        # Shipped ac2ams1.ini values must all match TRACK_CONFIG_DEFAULTS
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        shipped_cfg = steam_paths.load_config(repo_root)
+        self.assertTrue(shipped_cfg["exists"])
+        for key, default_val in steam_paths.TRACK_CONFIG_DEFAULTS.items():
+            self.assertEqual(
+                shipped_cfg[key], default_val,
+                "Shipped ac2ams1.ini %s=%r does not match default %r"
+                % (key, shipped_cfg[key], default_val),
+            )
 
         # bake_layers road & tree helpers
         road_row = {
@@ -4166,19 +4193,39 @@ class StandaloneCliTests(unittest.TestCase):
                           "ground_like": False, "rf2_material": "bridge_c", "upward": 0.4},
             })
 
+            # Roadside tree canopy along sun ray above origin (static baked caster,
+            # NOT promoted to live Dynamic bridge/structure).
+            tree_canopy_path = os.path.join(gmt_dir, "tree_canopy.gmt")
+            with open(tree_canopy_path, "wb") as f:
+                f.write(_make_rf1_quad_gmt(
+                    "tree_canopy",
+                    ((bx - 6.0, 6.0, bz - 3.0), (bx + 6.0, 6.0, bz - 3.0),
+                     (bx + 6.0, 6.0, bz + 3.0), (bx - 6.0, 6.0, bz + 3.0)),
+                    include_faces=False,
+                ))
+            exported.append({
+                "gmt": "tree_canopy.gmt", "render": True, "physical": False, "tris": 4, "radius": 7.0,
+                "_meta": {"render": True, "cast_shadows": True, "track_surface": False,
+                          "ground_like": False, "shader": "ksTree", "rf2_material": "tree_canopy",
+                          "upward": 0.4},
+            })
+
             br = finalize_track.apply_overhead_bridge_casters(exported, gmt_dir=gmt_dir, aiw_path=aiw_path)
             self.assertGreaterEqual(br["bridges"], 1)
-            self.assertEqual(exported[-1]["shadow"], ("Solid", 64, "Dynamic"))
+            self.assertEqual(exported[-2]["shadow"], ("Solid", 128, "Dynamic"))
             st = finalize_track.apply_near_track_structure_casters(exported, gmt_dir=gmt_dir, aiw_path=aiw_path)
             self.assertGreaterEqual(st["structures"], 1)
-            self.assertEqual(exported[3]["shadow"][0], "Solid")
-            self.assertEqual(exported[3]["shadow"][2], "Dynamic")
+            self.assertEqual(exported[3]["shadow"], ("Solid", 128, "Dynamic"))
+            self.assertIsNone(exported[-1].get("shadow"))
 
-            # Run baked shadow pass in `baked` mode (bridge baked into road, road subdivided & darkened).
+            # Run baked shadow pass in `baked` mode: non-live static casters (tree_canopy)
+            # are baked into road (road subdivided & darkened), while live dynamic bridge/structure
+            # casters are skipped from static baking to avoid double-darkening tarmac.
             stats = shadow_bake.bake_staged_shadows(
                 root, exported, mode="baked", track_time="08:00",
                 is_tree_fn=finalize_track.is_tree_or_grass_object,
             )
+            self.assertEqual(stats["casters"], 1)
             self.assertGreater(stats["subdivided_gmts"], 0)
             self.assertGreater(stats["verts_shadowed"], 0)
 
@@ -4213,14 +4260,27 @@ class StandaloneCliTests(unittest.TestCase):
             self.assertEqual(rb["dropped"], 8)
             self.assertTrue(all(r["shadow_receiver"] for r in rec_rows[:5]))
 
-            # In baked_and_cars mode, live bridge caster (row["shadow"] != None) is skipped from static baking.
+            # In baked mode, live bridge/structure casters (direct ShadowCaster or
+            # ShadowObject proxy) are skipped from static baking to avoid double-darkening.
             bridge_row = {
                 "gmt": "bridge.gmt", "render": True, "physical": False,
-                "shadow": ("Solid", 64, "Dynamic"),
+                "shadow": ("Solid", 256, "Dynamic"),
                 "_meta": {"render": True, "cast_shadows": True, "upward": 0.4},
             }
-            self.assertTrue(shadow_bake._is_bake_caster(bridge_row["_meta"], bridge_row, "baked", finalize_track.is_tree_or_grass_object))
-            self.assertFalse(shadow_bake._is_bake_caster(bridge_row["_meta"], bridge_row, "baked_and_cars", finalize_track.is_tree_or_grass_object))
+            proxy_row = {
+                "gmt": "pit_bldg.gmt", "render": True, "physical": False,
+                "shadow": None,
+                "shadow_proxy": {"gmt": "pit_bldg_shobj.gmt", "shadow": ("Solid", 256, "Dynamic")},
+                "_meta": {"render": True, "cast_shadows": True, "upward": 0.0},
+            }
+            static_tree_row = {
+                "gmt": "tree.gmt", "render": True, "physical": False,
+                "shadow": None,
+                "_meta": {"render": True, "cast_shadows": True, "upward": 0.0},
+            }
+            self.assertFalse(shadow_bake._is_bake_caster(bridge_row["_meta"], bridge_row, "baked", finalize_track.is_tree_or_grass_object))
+            self.assertFalse(shadow_bake._is_bake_caster(proxy_row["_meta"], proxy_row, "baked", finalize_track.is_tree_or_grass_object))
+            self.assertTrue(shadow_bake._is_bake_caster(static_tree_row["_meta"], static_tree_row, "baked", finalize_track.is_tree_or_grass_object))
 
             # Pre-encrypt hook in ams_crypt.encrypt_assets runs on unencrypted rF1 GMTs before encryption.
             enc_dir = os.path.join(root, "enc_order")
@@ -4329,6 +4389,167 @@ class StandaloneCliTests(unittest.TestCase):
             [{"render": True, "rf2_material": "grass_shad", "grass_fx": True}],
             {"grass_shad": [175.0, 198.0, 106.0]},
         ))
+
+    def test_ams1_shadow_proxies_full_dynamic_promotion_and_rz_shadow_shader(self):
+        import shadow_bake
+
+        # 1. High-poly bridge (> 2500 tris) is decimated into a low-poly ShadowObject proxy GMT.
+        # Build a subdivided 40x40 grid roof at y=6m (3200 tris) spanning x=[-8, 8], z=[-4, 4].
+        nx, nz = 40, 40
+        verts = []
+        vnorms = []
+        uvs = []
+        for iz in range(nz + 1):
+            z = -4.0 + 8.0 * (iz / nz)
+            for ix in range(nx + 1):
+                x = -8.0 + 16.0 * (ix / nx)
+                verts.append((x, 6.0, z))
+                vnorms.append((0.0, 1.0, 0.0))
+                uvs.append((ix / nx, iz / nz))
+        tris = []
+        for iz in range(nz):
+            for ix in range(nx):
+                i0 = iz * (nx + 1) + ix
+                i1 = i0 + 1
+                i2 = i0 + (nx + 1)
+                i3 = i2 + 1
+                tris.append((i0, i2, i1))
+                tris.append((i1, i2, i3))
+        self.assertEqual(len(tris), 3200)
+
+        with tempfile.TemporaryDirectory() as root:
+            gmt_dir = os.path.join(root, "gmt")
+            stage_gmts = os.path.join(root, "stage_gmt")
+            os.makedirs(gmt_dir)
+            os.makedirs(stage_gmts)
+
+            heavy_name = "very_long_main_pit_bridge_structure_001.gmt"
+            heavy_path = os.path.join(gmt_dir, heavy_name)
+            with open(heavy_path, "wb") as f:
+                f.write(gmt_rf1.make_mesh_rf1_gmt(
+                    "heavy_bridge", verts, vnorms, uvs, tris, include_faces=True,
+                ))
+
+            # Build a small AIW running under the bridge along Z at x=0.
+            aiw_path = os.path.join(root, "track.AIW")
+            with open(aiw_path, "w", encoding="utf-8") as f:
+                for zi in range(-20, 21, 4):
+                    f.write(
+                        "wp_pos=(0.000,0.000,%.3f)\n"
+                        "wp_width=(6.000,6.000,6.000,6.000)\n"
+                        "wp_branchID=(0)\n" % float(zi)
+                    )
+
+            # In full mode, bridge starts with a Static caster; Dynamic promotion upgrades it.
+            exported = [
+                {
+                    "gmt": heavy_name, "render": True, "physical": False,
+                    "tris": len(tris), "radius": 35.0,
+                    "shadow": ("Solid", 256),  # Static from shadow_caster(mode="full")
+                    "_meta": {"render": True, "cast_shadows": True, "upward": 0.4,
+                              "rf2_material": "bridge_mat", "tris": len(tris)},
+                },
+                {
+                    "gmt": "far_prop.gmt", "render": True, "physical": False,
+                    "tris": 20, "radius": 10.0, "aiw_dist": 120.0,
+                    "shadow": ("Solid", 64),
+                    "_meta": {"render": True, "cast_shadows": True, "upward": 0.0,
+                              "rf2_material": "prop_mat", "tris": 20},
+                },
+            ]
+            br = finalize_track.apply_overhead_bridge_casters(
+                exported, gmt_dir=gmt_dir, aiw_path=aiw_path,
+            )
+            self.assertEqual(br["bridges"], 1)
+            self.assertEqual(exported[0]["shadow"], ("Solid", 256, "Dynamic"))
+
+            # Budget prioritizes Dynamic bridge ahead of Static props.
+            bud = finalize_track.apply_shadow_caster_budget(
+                exported, mode="full", max_casters=1,
+            )
+            self.assertEqual(bud["kept"], 1)
+            self.assertEqual(exported[0]["shadow"], ("Solid", 256, "Dynamic"))
+            self.assertIsNone(exported[1]["shadow"])
+
+            # stage_shadow_proxies decimates the heavy bridge into a <=600-tri ShadowObject GMT.
+            used_inst = set()
+            blocks, pstats = finalize_track.stage_shadow_proxies(
+                exported, gmt_dir, stage_gmts, used_inst,
+                max_shadow_range=finalize_track.DEFAULT_MAX_SHADOW_RANGE,
+            )
+            self.assertEqual(pstats["proxies"], 1)
+            self.assertEqual(pstats["orig_tris"], 3200)
+            self.assertGreater(pstats["proxy_tris"], 0)
+            self.assertLessEqual(pstats["proxy_tris"], finalize_track.SHADOW_PROXY_TARGET_TRIS)
+            self.assertIsNone(exported[0]["shadow"])
+            proxy = exported[0]["shadow_proxy"]
+            self.assertTrue(proxy["gmt"].endswith("_shobj.gmt"))
+            self.assertLessEqual(len(proxy["instance"]), 31)
+            self.assertIn("ShadowObject=(Dynamic, Solid, 256, 256)", blocks[0])
+            self.assertIn("LODIn=(0.0) LODOut=(500.0)", blocks[0])
+
+            proxy_path = os.path.join(stage_gmts, proxy["gmt"])
+            self.assertTrue(os.path.isfile(proxy_path))
+            with open(proxy_path, "rb") as pf:
+                proxy_bytes = pf.read()
+            self.assertTrue(gmt_rf1.is_rf1_gmt(proxy_bytes))
+            self.assertEqual(gmt_rf1.rf1_gmt_face_count(proxy_path), pstats["proxy_tris"])
+
+            # Heavy visual mesh drops FaceData while its tiny ShadowObject proxy keeps FaceData.
+            keep = finalize_track.gmt_face_keep_set(exported, mode="baked")
+            self.assertNotIn(heavy_name.lower(), keep)
+            self.assertIn(proxy["gmt"].lower(), keep)
+
+        # 2. RZShadowShader detection & GMT conversion (SrcAlpha/InvSrcAlpha only).
+        shadow_decal_meta = {
+            "render": True, "decal": True, "needs_blend": True,
+            "alpha_test": False, "backdrop": False, "track_surface": False,
+            "ac_material": "bridge_shadow_decal", "rf2_material": "bridge_shadow",
+            "textures": {"txDiffuse": "bridge_shadow1.dds"},
+        }
+        ao_decal_meta = {
+            "render": True, "decal": True, "needs_blend": True,
+            "alpha_test": False, "backdrop": False, "track_surface": False,
+            "ac_material": "stand_ao_01", "rf2_material": "stand_ao",
+            "textures": {"txDiffuse": "stand_ao.dds"},
+        }
+        skid_decal_meta = {
+            "render": True, "decal": True, "needs_blend": True,
+            "alpha_test": False, "backdrop": False, "track_surface": False,
+            "ac_material": "groove_shadow_skid", "rf2_material": "skid_01",
+            "textures": {"txDiffuse": "skid_dark.dds"},
+        }
+        cutout_decal_meta = dict(shadow_decal_meta, alpha_test=True)
+        self.assertTrue(finalize_track.is_rz_shadow_decal(shadow_decal_meta, {"render": True}))
+        self.assertTrue(finalize_track.is_rz_shadow_decal(ao_decal_meta, {"render": True}))
+        self.assertFalse(finalize_track.is_rz_shadow_decal(skid_decal_meta, {"render": True}))
+        self.assertFalse(finalize_track.is_rz_shadow_decal(cutout_decal_meta, {"render": True}))
+        self.assertFalse(shadow_bake._is_bake_receiver(
+            shadow_decal_meta, {"render": True, "physical": False}, finalize_track.is_tree_or_grass_object,
+        ))
+
+        # Blended rF2 GMT (src_blend=5, dst_blend=6) maps to RZSHADOWSHADER when enabled.
+        blended_rf2 = bytearray(_make_rf2_gmt(
+            "shadow_decal", shader="L2DIFFUSET0",
+            textures=[("bridge_shadow1.dds", 0x18, 1, 3, 0, 0)],
+        ))
+        mat_off = struct.unpack_from("<I", blended_rf2, 0)[0] + 4 + 4
+        struct.pack_into("<2I", blended_rf2, mat_off + 132, 5, 6)  # SrcAlpha / InvSrcAlpha
+        rz_out = gmt_rf1.convert_rf2_to_rf1(bytes(blended_rf2), use_rz_shadow_shader=True)
+        self.assertIn(b"RZSHADOWSHADER\x00", rz_out)
+        self.assertNotIn(b"L2DIFFUSET0\x00", rz_out)
+        self.assertIn(b"L1DIFFUSET0\x00", rz_out)
+        m_rz = struct.unpack_from("<10I", rz_out, gmt_rf1.RF1_HEADER_SIZE)
+        self.assertFalse(m_rz[0] & gmt_rf1.MESH_FLAG_TANGENTS)
+
+        # Opaque rF2 GMT (src_blend=2, dst_blend=1) must NOT be mapped to RZSHADOWSHADER.
+        opaque_rf2 = _make_rf2_gmt(
+            "opaque_mat", shader="L2DIFFUSET0",
+            textures=[("bridge_shadow1.dds", 0x18, 1, 3, 0, 0)],
+        )
+        opaque_out = gmt_rf1.convert_rf2_to_rf1(opaque_rf2, use_rz_shadow_shader=True)
+        self.assertNotIn(b"RZSHADOWSHADER\x00", opaque_out)
+        self.assertIn(b"L2DIFFUSET0\x00", opaque_out)
 
 
 if __name__ == "__main__":

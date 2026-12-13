@@ -1,7 +1,7 @@
 """Static sun-shadow baking into AMS1 / rF1 v2.20 GMT vertex diffuse colors.
 
 Bakes shadows from trackside objects (all ``cast_shadows`` meshes not already
-emitting a live overhead bridge ``ShadowCaster`` in ``baked_and_cars`` mode)
+emitting a live ``ShadowCaster`` or ``ShadowObject`` proxy in ``baked`` mode)
 directly into receiver ``TVertex.dcolor`` (BGRA) using the exact solar
 direction for ``track_time`` on July 1 at Spa-Francorchamps latitude
 (50.44 deg N).
@@ -11,7 +11,7 @@ Because AMS1's DX9 shaders (``L2DIFFUSET0``, ``L2BUMPSPECMAPT0``,
 ``TVertex.dcolor`` (``Input.Color.rgb``), baked shadows work across every
 track material (including two-stage tiled roads) with zero extra textures,
 zero runtime FPS cost, and minimal gMotor 2.0 shadow render-target usage —
-leaving the live shadow pool for cars and dynamic overhead/near-track casters.
+leaving AMS1's Shadow Cache for cars and live Dynamic bridge/structure casters.
 """
 import math
 import os
@@ -1044,13 +1044,11 @@ def _is_bake_caster(meta, row, mode, is_tree_fn):
         return False
     if not meta.get("render", True) or not meta.get("cast_shadows"):
         return False
-    # In baked_and_cars mode, overhead bridges that emit live AMS1
-    # ShadowCaster=(Dynamic, Solid, ...) project real-time shadows onto both
-    # cars and ShadowReceiver=True road/ground; skip baking them to prevent
-    # double-darkening the tarmac underneath. In baked mode, road/ground has
-    # ShadowReceiver=False (and stripped FaceData), so bridges only cast live
-    # shadows onto cars and must also be baked into the road surface.
-    if mode == "baked_and_cars" and row.get("shadow") is not None:
+    # In baked mode, overhead bridges and near-track buildings/structures that
+    # emit live AMS1 Dynamic ShadowCaster or ShadowObject proxies project
+    # real-time shadows onto both cars and ShadowReceiver=True road/ground;
+    # skip baking them to prevent double-darkening the tarmac underneath.
+    if mode == "baked" and (row.get("shadow") is not None or row.get("shadow_proxy") is not None):
         return False
     if meta.get("decal") or meta.get("backdrop"):
         return False
@@ -1068,6 +1066,13 @@ def _is_bake_receiver(meta, row, is_tree_fn):
         return bool(row.get("physical"))
     if meta.get("backdrop"):
         return False
+    # RZShadowShader decals compute their own ambient/sun shadow color in PS20.
+    try:
+        import finalize_track
+        if finalize_track.is_rz_shadow_decal(meta, row):
+            return False
+    except Exception:
+        pass
     return True
 
 
@@ -1103,7 +1108,7 @@ def bake_staged_shadows(stage_dir, exported, mode="baked",
     """Bake static sun shadows into staged unencrypted AMS1/rF1 GMT ``TVertex.dcolor`` in-place.
 
     Must run BEFORE ``ams_crypt.encrypt_assets()`` while staged GMTs and DDS
-    textures are unencrypted. Active in ``baked`` and ``baked_and_cars`` modes.
+    textures are unencrypted. Active in ``baked`` mode.
     """
     sun_vec, eff_elev, azim_deg, raw_elev = sun_direction(
         track_time=track_time, latitude=latitude, north_dir=north_dir,
@@ -1123,7 +1128,7 @@ def bake_staged_shadows(stage_dir, exported, mode="baked",
         "verts_shadowed": 0,
         "alpha_textures": 0,
     }
-    if mode not in ("baked", "baked_and_cars"):
+    if mode != "baked":
         return stats
 
     if is_tree_fn is None:

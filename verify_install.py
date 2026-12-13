@@ -40,7 +40,7 @@ SLOT_NAMES = {"sBase", "sBase1", "sSpec", "sBump", "sTex0", "sCube", "sTex1"}
 NO_ALPHA_TEST = {"L2DIFFUSET0"}
 KNOWN_SHADERS = ("L2BUMPSPECMAPT0XT1", "L2BUMPSPECMAPFACESTAMPT0",
                  "L2BUMPSPECMAPT0", "L2SPECULARMAPT0XT1", "L2SPECULARMAPT0",
-                 "L2BUMPT0", "L2DIFFUSET0")
+                 "L2BUMPT0", "L2DIFFUSET0", "RZSHADOWSHADER")
 
 
 def shader_of(data):
@@ -347,9 +347,10 @@ def main():
     for f in gmt_files:
         if not f.lower().endswith(".gmt"):
             continue
-        if f.lower() in ("skyboxi.gmt", "xpitin.gmt", "xpitout.gmt",
-                         "end_barrier_vis.gmt", "end_barrier_wall.gmt",
-                         "end_finish_vis.gmt"):
+        if (f.lower() in ("skyboxi.gmt", "xpitin.gmt", "xpitout.gmt",
+                          "end_barrier_vis.gmt", "end_barrier_wall.gmt",
+                          "end_finish_vis.gmt")
+                or f.lower().endswith("_shobj.gmt")):
             continue
         source = os.path.join(source_gmt_dir, f)
         if not os.path.isfile(source):
@@ -546,7 +547,7 @@ def main():
                         % (len(short_range), short_range[:3]))
 
     # 8. Ground/road shadow receivers exist (for car & track shadows).
-    casters = scene.count("ShadowCaster=")
+    casters = scene.count("ShadowCaster=") + scene.count("ShadowObject=")
     receivers = scene.count("ShadowReceiver=True")
     if not receivers:
         problems.append("no instance receives shadows (ShadowReceiver=True)")

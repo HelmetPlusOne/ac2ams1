@@ -30,11 +30,11 @@ import sys
 INI_NAME = "ac2ams1.ini"
 DEFAULT_TEXTURE_SCALE = 1.0
 DEFAULT_TEXTURE_SCALE_MIN_SIZE = 1024
-DEFAULT_ROAD_SMOOTHNESS = 0.5
+DEFAULT_ROAD_SMOOTHNESS = 0.25
 DEFAULT_USE_DEFAULT_ROAD_BUMP_AMP = True
 DEFAULT_MESH_COARSENING = 0.0
 DEFAULT_TRACK_SHADOWS = "baked"
-VALID_TRACK_SHADOWS = ("baked", "baked_and_cars", "off", "full")
+VALID_TRACK_SHADOWS = ("baked", "off", "full")
 DEFAULT_TRACK_TIME = "08:00"
 DEFAULT_TRACK_LATITUDE = 50.44  # Circuit de Spa-Francorchamps latitude (50.44 deg N)
 DEFAULT_AIW_NARROW_MODE = "auto"
@@ -350,7 +350,7 @@ def validate_aiw_narrow_mode(mode):
 
 
 def validate_track_shadows(mode):
-    """Validate track_shadows mode ('baked', 'baked_and_cars', 'off', or 'full')."""
+    """Validate track_shadows mode ('baked', 'off', or 'full')."""
     val = str(mode).strip().lower()
     if val not in VALID_TRACK_SHADOWS:
         raise ValueError(
@@ -400,7 +400,7 @@ def road_smoothness_to_sigma(smoothness):
     """Map normalized road_smoothness in [0.0, 1.0] uniformly to sigma in [0.0, 8.0] m.
 
       0.0 -> 0.0m (disabled)
-      0.5 -> 4.0m (default)
+      0.25 -> 2.0m (default)
       1.0 -> 8.0m (max)
     """
     value = float(smoothness)
