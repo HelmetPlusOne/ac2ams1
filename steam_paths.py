@@ -173,6 +173,7 @@ def resolve_track_split_output_parts(value, total_parts):
 DEFAULT_SURFACE_ALBEDO = 115.0
 DEFAULT_CUTOUT_ALBEDO = 115.0
 DEFAULT_GROUND_ALBEDO = 115.0
+DEFAULT_TRACK_BRIGHTNESS = 0.0
 DEFAULT_ROAD_BRIGHTNESS = 1.0
 DEFAULT_PRESERVE_ROAD_BRIGHTNESS = True
 DEFAULT_TREE_BRIGHTNESS = 1.0
@@ -191,6 +192,7 @@ TRACK_CONFIG_DEFAULTS = {
     "mesh_coarsening": DEFAULT_MESH_COARSENING,
     "track_shadows": DEFAULT_TRACK_SHADOWS,
     "track_time": DEFAULT_TRACK_TIME,
+    "track_brightness": DEFAULT_TRACK_BRIGHTNESS,
     "aiw_narrow_mode": DEFAULT_AIW_NARROW_MODE,
     "road_brightness": DEFAULT_ROAD_BRIGHTNESS,
     "preserve_road_brightness": DEFAULT_PRESERVE_ROAD_BRIGHTNESS,
@@ -296,6 +298,27 @@ def validate_grass_albedo(value):
         raise ValueError("grass_albedo must be a number, got %r" % (value,)) from exc
     if not math.isfinite(num) or not (0.0 <= num <= 255.0):
         raise ValueError("grass_albedo must be between 0 and 255, got %r" % (value,))
+    return num
+
+
+def validate_track_brightness(brightness):
+    """Validate normalized track_brightness in [0.0, 1.0] and return float."""
+    if isinstance(brightness, bool):
+        raise ValueError(
+            "track_brightness must be between 0.0 and 1.0, got %r"
+            % (brightness,)
+        )
+    try:
+        num = float(brightness)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            "track_brightness must be a number, got %r" % (brightness,)
+        ) from exc
+    if not math.isfinite(num) or not (0.0 <= num <= 1.0):
+        raise ValueError(
+            "track_brightness must be between 0.0 and 1.0, got %r"
+            % (brightness,)
+        )
     return num
 
 
@@ -617,6 +640,8 @@ def load_config(base_dir=None):
         "track_shadows_source": "default",
         "track_time": DEFAULT_TRACK_TIME,
         "track_time_source": "default",
+        "track_brightness": DEFAULT_TRACK_BRIGHTNESS,
+        "track_brightness_source": "default",
         "aiw_narrow_mode": DEFAULT_AIW_NARROW_MODE,
         "aiw_narrow_mode_source": "default",
         "surface_albedo": DEFAULT_SURFACE_ALBEDO,
@@ -736,6 +761,14 @@ def load_config(base_dir=None):
             raise ValueError("[track] %s" % exc) from exc
         result["track_time"] = norm_time
         result["track_time_source"] = "ini"
+    if parser.has_option("track", "track_brightness"):
+        raw = parser.get("track", "track_brightness").strip()
+        try:
+            brightness = validate_track_brightness(raw)
+        except ValueError as exc:
+            raise ValueError("[track] %s" % exc) from exc
+        result["track_brightness"] = brightness
+        result["track_brightness_source"] = "ini"
     if parser.has_option("track", "aiw_narrow_mode"):
         raw = parser.get("track", "aiw_narrow_mode").strip()
         result["aiw_narrow_mode"] = validate_aiw_narrow_mode(raw)

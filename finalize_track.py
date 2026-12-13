@@ -57,12 +57,12 @@ View=mainview
 
 GroupMethod=Dynamic
 MaxShadowRange=({max_shadow_range:.2f})
-AmbientColor=({amb}, {amb}, {amb})
+AmbientColor=({scn_amb[0]}, {scn_amb[1]}, {scn_amb[2]})
 FogMode=LINEAR FogIn=(50.00) FogOut=(5000.00) FogDensity=(0.30) FogColor=(205, 215, 235)
 
 Light=FDirect01
 {{
- Type=Directional Pos=(0.0,25000.0,0.0) Dir=({sx:.3f}, {sy:.3f}, {sz:.3f}) Intensity=(1.0) Color=({sun}, {sun}, {sun})
+ Type=Directional Pos=(0.0,25000.0,0.0) Dir=({sx:.3f}, {sy:.3f}, {sz:.3f}) Intensity=(1.0) Color=({scn_sun[0]}, {scn_sun[1]}, {scn_sun[2]})
 }}
 
 {skybox}
@@ -106,19 +106,19 @@ GDB = """{layout}
   Altitude = 0
   RaceDate = July 1
 
-  SunriseAmbientRGB = (150,150,175)
+  SunriseAmbientRGB = ({sunrise_amb[0]},{sunrise_amb[1]},{sunrise_amb[2]})
   SunriseDirectionalRGB = (180,155,145)
   SunriseFogRGB = (113,123,152)
   SunriseFogIn = (0)
   SunriseFogOut = (1000)
 
-  DayAmbientRGB = (165,165,170)
-  DayDirectionalRGB = (255,250,240)
+  DayAmbientRGB = ({day_amb[0]},{day_amb[1]},{day_amb[2]})
+  DayDirectionalRGB = ({day_sun[0]},{day_sun[1]},{day_sun[2]})
   DayFogRGB = (185,211,243)
   DayFogIn = (250)
   DayFogOut = (4000)
 
-  SunsetAmbientRGB = (171,172,190)
+  SunsetAmbientRGB = ({sunset_amb[0]},{sunset_amb[1]},{sunset_amb[2]})
   SunsetDirectionalRGB = (223,157,117)
   SunsetFogRGB = (90,85,50)
   SunsetFogIn = (0)
@@ -138,6 +138,171 @@ GDB = """{layout}
 # Where the light travels, from AC's own sun for the track. Falls back to the
 # direction we used before when a track says nothing.
 FALLBACK_SUN = (0.25, -0.95, 0.18)
+
+
+def _lerp_rgb(base, target, t):
+    return tuple(
+        max(0, min(255, int(round(a + (b - a) * t))))
+        for a, b in zip(base, target)
+    )
+
+
+def gdb_lighting_colors(ambient=192, sun=255, brightness=0.0):
+    """Compute AMS1 .scn/.gdb scene lighting RGB tuples for ``brightness`` in [0, 1].
+
+    At ``brightness == 0.0`` returns exact baseline colors. Higher values lift
+    daytime, sunrise, and sunset ambient lighting up to full brightness at
+    ``1.0`` (``DayAmbientRGB=(255,255,255)``) while keeping night lighting dark.
+    """
+    t = max(0.0, min(1.0, float(brightness or 0.0)))
+    amb = max(0, min(255, int(ambient)))
+    sn = max(0, min(255, int(sun)))
+    return {
+        "scn_amb": _lerp_rgb((amb, amb, amb), (255, 255, 255), t),
+        "scn_sun": _lerp_rgb((sn, sn, sn), (255, 255, 255), t),
+        "day_amb": _lerp_rgb((165, 165, 170), (255, 255, 255), t),
+        "day_sun": _lerp_rgb((255, 250, 240), (255, 255, 255), t),
+        "sunrise_amb": _lerp_rgb((150, 150, 175), (225, 225, 235), t),
+        "sunset_amb": _lerp_rgb((171, 172, 190), (230, 230, 238), t),
+    }
+
+
+def _rgb565_brightness_luts(brightness):
+    """Build monotonic RGB565 channel lookup tables (5-bit R/B, 6-bit G)."""
+    import numpy as np
+
+    t = max(0.0, min(1.0, float(brightness)))
+    gain = 1.0 + 0.80 * t
+    gamma = 1.0 - 0.35 * t
+
+    def _curve(max_val):
+        x = np.arange(max_val + 1, dtype=np.float64) / float(max_val)
+        y = np.power(np.clip(x * gain, 0.0, 1.0), gamma)
+        return np.clip(np.rint(y * max_val), 0, max_val).astype(np.uint16)
+
+    return _curve(31), _curve(63)
+
+
+def brighten_dds_rgb565(path, brightness, luts=None):
+    """Brighten a DX9 DXT1/DXT3/DXT5 DDS file in-place via its RGB565 endpoints.
+
+    Preserves the 128-byte DDS header, mipmap chain, DXT3/DXT5 alpha blocks,
+    and DXT1 opaque vs 1-bit punch-through alpha semantics bit-for-bit.
+    Returns True when the file was modified.
+    """
+    b = float(brightness or 0.0)
+    if b <= 0.0:
+        return False
+    import numpy as np
+
+    with open(path, "rb") as f:
+        raw = bytearray(f.read())
+    if len(raw) < 128 or raw[:4] != b"DDS ":
+        return False
+    fourcc = bytes(raw[84:88])
+    if fourcc == b"DXT1":
+        block_size, color_off = 8, 0
+    elif fourcc in (b"DXT3", b"DXT5"):
+        block_size, color_off = 16, 8
+    else:
+        return False
+
+    payload_len = len(raw) - 128
+    nblocks = payload_len // block_size
+    if nblocks <= 0:
+        return False
+
+    lut5, lut6 = luts if luts is not None else _rgb565_brightness_luts(b)
+    buf = np.frombuffer(raw, dtype=np.uint8, offset=128, count=nblocks * block_size)
+    blocks = buf.reshape(nblocks, block_size)
+    cbytes = blocks[:, color_off:color_off + 4].view("<u2").reshape(nblocks, 2)
+    c0 = cbytes[:, 0].copy()
+    c1 = cbytes[:, 1].copy()
+
+    def _map_rgb565(c):
+        r = lut5[(c >> 11) & 0x1F]
+        g = lut6[(c >> 5) & 0x3F]
+        bl = lut5[c & 0x1F]
+        return ((r << 11) | (g << 5) | bl).astype(np.uint16)
+
+    nc0 = _map_rgb565(c0)
+    nc1 = _map_rgb565(c1)
+
+    if fourcc == b"DXT1":
+        idx = blocks[:, 4:8].view("<u4").reshape(nblocks)
+        was_opaque = c0 > c1
+
+        # Opaque block whose endpoints crossed (nc0 < nc1): swap + flip 2-bit indices.
+        swap_op = was_opaque & (nc0 < nc1)
+        if np.any(swap_op):
+            tmp = nc0[swap_op].copy()
+            nc0[swap_op] = nc1[swap_op]
+            nc1[swap_op] = tmp
+            idx[swap_op] ^= np.uint32(0x55555555)
+
+        # Opaque block whose endpoints collapsed (nc0 == nc1): keep nc0 > nc1
+        # so index 3 never flips to 1-bit transparent black.
+        eq_op = was_opaque & (nc0 == nc1)
+        if np.any(eq_op):
+            gt0 = eq_op & (nc0 > 0)
+            nc1[gt0] = nc0[gt0] - np.uint16(1)
+            eq0 = eq_op & (nc0 == 0)
+            nc0[eq0] = np.uint16(1)
+
+        # 1-bit transparent block (c0 <= c1) whose endpoints crossed (nc0 > nc1):
+        # swap endpoints and swap index codes 00 <-> 01 while preserving 10 & 11.
+        swap_tr = (~was_opaque) & (nc0 > nc1)
+        if np.any(swap_tr):
+            tmp = nc0[swap_tr].copy()
+            nc0[swap_tr] = nc1[swap_tr]
+            nc1[swap_tr] = tmp
+            t_idx = idx[swap_tr]
+            low_mask = ((~t_idx) >> np.uint32(1)) & np.uint32(0x55555555)
+            idx[swap_tr] = t_idx ^ low_mask
+
+    cbytes[:, 0] = nc0
+    cbytes[:, 1] = nc1
+
+    with open(path, "wb") as f:
+        f.write(raw)
+    return True
+
+
+def brighten_staged_diffuse_textures(stage, brightness, gmt_dirs=None):
+    """Brighten all diffuse stage-0 DDS files in ``stage/maps`` for AMS1."""
+    b = float(brightness or 0.0)
+    if b <= 0.0:
+        return 0
+    import gmt_rf1
+
+    map_dir = os.path.join(stage, "maps")
+    if not os.path.isdir(map_dir):
+        return 0
+    if gmt_dirs is None:
+        dirs = []
+        if os.path.isdir(stage):
+            for entry in sorted(os.listdir(stage)):
+                low = entry.lower()
+                full = os.path.join(stage, entry)
+                if os.path.isdir(full) and (low == "gmt" or low.startswith("gmt_")):
+                    dirs.append(full)
+    else:
+        dirs = [d for d in gmt_dirs if d and os.path.isdir(d)]
+    diffuse = set()
+    for gd in dirs:
+        diffuse.update(gmt_rf1.collect_diffuse_textures(gd))
+    if not diffuse:
+        return 0
+    luts = _rgb565_brightness_luts(b)
+    changed = 0
+    for fname in sorted(os.listdir(map_dir)):
+        low = fname.lower()
+        if low in (END_BARRIER_TEXTURE.lower(), END_FINISH_TEXTURE.lower()):
+            continue
+        if low in diffuse and low.endswith(".dds"):
+            if brighten_dds_rgb565(os.path.join(map_dir, fname), b, luts=luts):
+                changed += 1
+    return changed
 MAX_LAYOUT_ID_LENGTH = 16
 # Cap staged/installed Locations/<dir> folder names at 32 chars so relative
 # gMotor 2.0 track, loading-screen, and terrain paths stay within fixed buffers.
@@ -2361,6 +2526,10 @@ def main():
                     help="mesh coarsening strength in [0.0, 1.0] (controls rF1 vertex normal dedup tolerance; default from ac2ams1.ini / 0.0)")
     ap.add_argument("--track-shadows", choices=("baked", "off", "full"), default=None,
                     help="AMS1 track shadow mode: baked (default), off, or full (overrides ac2ams1.ini [track] track_shadows)")
+    ap.add_argument("--track-brightness", type=float, default=None,
+                    help="track brightness boost in [0.0, 1.0] (0.0 default disabled, 1.0 maximum brightness; overrides ac2ams1.ini [track] track_brightness)")
+    ap.add_argument("--defer-brighten", action="store_true",
+                    help="defer shared stage/maps diffuse DDS brightening and encryption until the final split part")
     ap.add_argument("--layout-id", default=None,
                     help="override AMS1 layout stem (<=16 chars; used for multi-slice layouts)")
     ap.add_argument("--venue-name", default=None,
@@ -2421,6 +2590,13 @@ def main():
         except ValueError as exc:
             raise SystemExit("--track-time: %s" % exc)
     args.hour = args.track_time
+    if args.track_brightness is None:
+        args.track_brightness = _cfg["track_brightness"]
+    else:
+        try:
+            args.track_brightness = steam_paths.validate_track_brightness(args.track_brightness)
+        except ValueError as exc:
+            raise SystemExit("--track-brightness: %s" % exc)
 
     out_dir = os.path.abspath(args.out_dir)
     venue = os.path.basename(out_dir)
@@ -2587,10 +2763,14 @@ def main():
     )
     sx, sy, sz = (-sun_to[0], -sun_to[1], -sun_to[2])
     max_shadow_range = DEFAULT_MAX_SHADOW_RANGE
+    lighting = gdb_lighting_colors(
+        ambient=args.ambient, sun=args.sun, brightness=args.track_brightness
+    )
     lines = [SCN_HEADER.format(venue=display_name, venue_dir=venue_dir, layout=layout,
                                gmt_subdir=gmt_subdir,
                                mas_files=mas_files,
-                               amb=args.ambient, sun=args.sun,
+                               scn_amb=lighting["scn_amb"],
+                               scn_sun=lighting["scn_sun"],
                                sx=sx, sy=sy, sz=sz,
                                max_shadow_range=max_shadow_range,
                                skybox=skybox)]
@@ -2689,7 +2869,11 @@ def main():
                      layout=layout, km=lap_km, mi=lap_km * 0.621371,
                      hour=args.track_time,
                      race_laps=1 if is_open_stage else 10,
-                     latitude=steam_paths.DEFAULT_TRACK_LATITUDE))
+                     latitude=steam_paths.DEFAULT_TRACK_LATITUDE,
+                     sunrise_amb=lighting["sunrise_amb"],
+                     day_amb=lighting["day_amb"],
+                     day_sun=lighting["day_sun"],
+                     sunset_amb=lighting["sunset_amb"]))
     menu_images = stage_menu_images(args.preview, lay_dir, layout, args.texconv)
     if menu_images:
         print("  menu images %d (thumbnail and loading screen)" % menu_images)
@@ -2843,19 +3027,39 @@ def main():
                      bs["sun_azim_deg"], bs["casters"], bs["verts_shadowed"],
                      bs["verts_total"], bs["receivers"], bs["subdivided_gmts"],
                      bs["alpha_textures"]))
+        if args.track_brightness > 0.0 and not args.defer_brighten:
+            bright_tex = brighten_staged_diffuse_textures(stage_root, args.track_brightness)
+            print("  brightness  track_brightness=%.2f (DayAmbient=%s, lifted %d diffuse DDS textures + GMT materials)"
+                  % (args.track_brightness, lighting["day_amb"], bright_tex))
 
-    from ams_crypt import encrypt_assets
-    encrypted = encrypt_assets(
-        stage,
-        mesh_coarsening=args.mesh_coarsening,
-        collidable_gmts=collidable_gmts,
-        drop_flat_tangents=True,
-        max_face_span_gmts=offroad_gmts,
-        max_face_span=MAX_TERRAIN_HAT_SPAN,
-        empty_face_gmts=empty_offroad,
-        pre_encrypt_hook=_pre_encrypt_stage,
-        rz_shadow_gmts=rz_shadow_gmts,
-    )
+    from ams_crypt import encrypt_assets, prepare_gmts_for_ams1
+    if args.defer_brighten and args.track_brightness > 0.0:
+        prepared = prepare_gmts_for_ams1(
+            stage,
+            mesh_coarsening=args.mesh_coarsening,
+            collidable_gmts=collidable_gmts,
+            drop_flat_tangents=True,
+            max_face_span_gmts=offroad_gmts,
+            max_face_span=MAX_TERRAIN_HAT_SPAN,
+            empty_face_gmts=empty_offroad,
+            rz_shadow_gmts=rz_shadow_gmts,
+            track_brightness=args.track_brightness,
+        )
+        _pre_encrypt_stage(stage)
+        encrypted = None
+    else:
+        encrypted = encrypt_assets(
+            stage,
+            mesh_coarsening=args.mesh_coarsening,
+            collidable_gmts=collidable_gmts,
+            drop_flat_tangents=True,
+            max_face_span_gmts=offroad_gmts,
+            max_face_span=MAX_TERRAIN_HAT_SPAN,
+            empty_face_gmts=empty_offroad,
+            pre_encrypt_hook=_pre_encrypt_stage,
+            rz_shadow_gmts=rz_shadow_gmts,
+            track_brightness=args.track_brightness,
+        )
     if empty_offroad:
         disabled = disable_empty_hat_instances(
             os.path.join(lay_dir, layout + ".scn"), empty_offroad
@@ -2871,8 +3075,12 @@ def main():
     visual_stripped = max(
         0, n_gmt - len(collidable_gmts - {"xpitin.gmt", "xpitout.gmt", "skyboxi.gmt"} - proxy_gmts)
     )
-    print("  encrypted   %d GMT/DDS assets for AMS1 (stripped unused faces on %d visual GMTs + flat-normal tangents)"
-          % (encrypted, visual_stripped))
+    if encrypted is not None:
+        print("  encrypted   %d GMT/DDS assets for AMS1 (stripped unused faces on %d visual GMTs + flat-normal tangents)"
+              % (encrypted, visual_stripped))
+    else:
+        print("  prepared    %d GMTs (deferring diffuse DDS brightening and AMS1 encryption to final split part)"
+              % (prepared,))
 
     eff_ini = os.path.join(out_dir, steam_paths.INI_NAME)
     if os.path.isfile(eff_ini):

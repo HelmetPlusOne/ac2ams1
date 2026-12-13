@@ -672,9 +672,110 @@ def _bbox_corners(bbox_min, bbox_max):
     )
 
 
+def _brighten_material_colors(m_colors, brightness):
+    """Lift GMT material Diffuse/Ambient RGB toward 1.0 by ``brightness``.
+
+    At ``brightness == 0.0`` returns exact input bytes; ``1.0`` lifts all the
+    way to 1.0 (full brightness). Leaves alpha, specular, and emissive
+    unchanged so transparency, specular highlights, and night lighting stay
+    natural.
+    """
+    b = float(brightness or 0.0)
+    if b <= 0.0:
+        return m_colors
+    t = min(1.0, b)
+    cols = list(struct.unpack("<16f", m_colors))
+    if max(cols[0], cols[1], cols[2], cols[4], cols[5], cols[6]) <= 0.0:
+        return m_colors
+    for i in (0, 1, 2, 4, 5, 6):
+        c = max(0.0, min(1.0, cols[i]))
+        cols[i] = c + (1.0 - c) * t
+    return struct.pack("<16f", *cols)
+
+
+def collect_diffuse_textures(gmt_dir):
+    """Return lowercased diffuse DDS basenames used in stage-0 slots of AMS1 GMTs.
+
+    Excludes skybox/gate helper GMTs, pseudo-textures (``MATH``), helper maps,
+    ``RZSHADOWSHADER`` shadow decals, and any texture also bound to a bump or
+    specular stage.
+    """
+    skip_gmts = {
+        "skyboxi.gmt",
+        "srpl_sky3_dome1.gmt",
+        "srpl_sky3_sun1.gmt",
+        "xpitin.gmt",
+        "xpitout.gmt",
+    }
+    skip_texs = {"math", "_invisible.dds", "_flat_nm.dds", "_flat_spec.dds", "_white.dds"}
+    diffuse = set()
+    protected = set()
+    if not os.path.isdir(gmt_dir):
+        return diffuse
+    for fname in os.listdir(gmt_dir):
+        if not fname.lower().endswith(".gmt") or fname.lower() in skip_gmts:
+            continue
+        path = os.path.join(gmt_dir, fname)
+        try:
+            with open(path, "rb") as f:
+                b = f.read()
+        except OSError:
+            continue
+        if not is_rf1_gmt(b) or len(b) < RF1_HEADER_SIZE:
+            continue
+        mat_off = struct.unpack_from("<I", b, 0)[0] + 4
+        if mat_off + 4 > len(b):
+            continue
+        nmat = struct.unpack_from("<I", b, mat_off)[0]
+        pos = mat_off + 4
+        for _ in range(nmat):
+            need = (RF1_MAT_HEADER_SIZE + 3 * RF1_SHADER_INFO_SIZE
+                    + RF1_MAT_POST_SHADERS_PAD + 4)
+            if pos + need > len(b):
+                break
+            pos += RF1_MAT_HEADER_SIZE
+            levels = []
+            for _lv in range(3):
+                tcnt = struct.unpack_from("<I", b, pos + 4)[0]
+                sh = b[pos + 8:pos + 72].split(b"\x00", 1)[0].decode(
+                    "ascii", errors="replace").upper()
+                levels.append((sh, tcnt))
+                pos += RF1_SHADER_INFO_SIZE
+            pos += RF1_MAT_POST_SHADERS_PAD
+            ntex = struct.unpack_from("<I", b, pos)[0]
+            pos += 4
+            tex_names = []
+            for _ in range(ntex):
+                if pos + RF1_TEXTURE_SIZE > len(b):
+                    break
+                tname = b[pos:pos + 64].split(b"\x00", 1)[0].decode(
+                    "ascii", errors="replace").strip().lower()
+                tex_names.append(tname)
+                pos += RF1_TEXTURE_SIZE
+            cursor = 0
+            for sh, tcnt in levels:
+                slice_tex = tex_names[cursor:cursor + tcnt]
+                cursor += tcnt
+                if sh == "RZSHADOWSHADER":
+                    for tname in slice_tex:
+                        if tname and tname not in skip_texs:
+                            protected.add(tname)
+                    continue
+                is_two_stage = "T0XT1" in sh
+                for ti, tname in enumerate(slice_tex):
+                    if not tname or tname in skip_texs:
+                        continue
+                    if ti == 0:
+                        diffuse.add(tname)
+                    elif (is_two_stage and ti >= 2) or (not is_two_stage and ti >= 1):
+                        protected.add(tname)
+    return diffuse - protected
+
+
 def convert_rf2_to_rf1(data, label="GMT", mesh_coarsening=0.0,
                        include_faces=True, drop_flat_tangents=False,
-                       max_face_span=None, use_rz_shadow_shader=False):
+                       max_face_span=None, use_rz_shadow_shader=False,
+                       track_brightness=0.0):
     """Convert raw rF2 GMT v2.52 bytes to AMS1/rF1 GMT v2.20 bytes.
 
     Already-converted rF1 GMT v2.20 inputs are returned unchanged.
@@ -766,6 +867,10 @@ def convert_rf2_to_rf1(data, label="GMT", mesh_coarsening=0.0,
             rf2_shader, textures, drop_flat_tangents=drop_flat_tangents,
             use_rz_shadow_shader=use_rz_shadow_shader,
             src_blend=src_blend, dst_blend=dst_blend)
+        if track_brightness > 0.0 and not any(
+            sh.upper() == "RZSHADOWSHADER" for sh, _ in levels
+        ):
+            m_colors = _brighten_material_colors(m_colors, track_brightness)
         materials.append({
             "name": m_name,
             "flags": m_flags,
@@ -1380,7 +1485,7 @@ def build_shadow_proxy_rf1_gmt(src_path, proxy_name, target_max_tris=600,
 
 def convert_file(path, mesh_coarsening=0.0, include_faces=True,
                  drop_flat_tangents=False, max_face_span=None,
-                 use_rz_shadow_shader=False):
+                 use_rz_shadow_shader=False, track_brightness=0.0):
     """Convert a GMT file on disk from rF2 v2.52 to AMS1/rF1 v2.20 in place."""
     with open(path, "rb") as f:
         original = f.read()
@@ -1388,7 +1493,8 @@ def convert_file(path, mesh_coarsening=0.0, include_faces=True,
         original, label=path, mesh_coarsening=mesh_coarsening,
         include_faces=include_faces, drop_flat_tangents=drop_flat_tangents,
         max_face_span=max_face_span,
-        use_rz_shadow_shader=use_rz_shadow_shader)
+        use_rz_shadow_shader=use_rz_shadow_shader,
+        track_brightness=track_brightness)
     if converted is not original:
         with open(path, "wb") as f:
             f.write(converted)

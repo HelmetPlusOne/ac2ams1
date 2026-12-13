@@ -256,6 +256,8 @@ def main():
                     help="deterministic Blender mesh coarsening in [0.0, 1.0] (0.0 disables, 1.0 strongest safe coarsening; overrides ac2ams1.ini [track] mesh_coarsening)")
     ap.add_argument("--track-shadows", choices=("baked", "off", "full"), default=None,
                     help="AMS1 track shadow mode: baked (default), off, or full (overrides ac2ams1.ini [track] track_shadows)")
+    ap.add_argument("--track-brightness", type=float, default=None,
+                    help="track brightness boost in [0.0, 1.0] (0.0 default disabled, 0.25 subtle lift, 1.0 maximum brightness; overrides ac2ams1.ini [track] track_brightness)")
     ap.add_argument("--aiw-narrow-mode", choices=("auto", "on", "off"), default=None,
                     help="narrow/tight-track AIW mode: auto (default), on, or off (overrides ac2ams1.ini [track] aiw_narrow_mode)")
     ap.add_argument("--road-brightness", type=float, default=None,
@@ -379,6 +381,13 @@ def main():
         except ValueError as exc:
             raise SystemExit("--track-time: %s" % exc)
     args.hour = args.track_time
+    if args.track_brightness is None:
+        args.track_brightness = config["track_brightness"]
+    else:
+        try:
+            args.track_brightness = steam_paths.validate_track_brightness(args.track_brightness)
+        except ValueError as exc:
+            raise SystemExit("--track-brightness: %s" % exc)
     if args.aiw_narrow_mode is None:
         args.aiw_narrow_mode = config["aiw_narrow_mode"]
     else:
@@ -517,6 +526,7 @@ def main():
                              mesh_coarsening=args.mesh_coarsening,
                              track_shadows=args.track_shadows,
                              track_time=args.track_time,
+                             track_brightness=args.track_brightness,
                              aiw_narrow_mode=args.aiw_narrow_mode,
                              road_brightness=args.road_brightness,
                              preserve_road_brightness=args.preserve_road_brightness,
@@ -794,6 +804,7 @@ def main():
                              else "--no-use-default-road-bump-amp"),
                             "--mesh-coarsening", repr(args.mesh_coarsening),
                             "--track-shadows", args.track_shadows,
+                            "--track-brightness", repr(args.track_brightness),
                             "--layout-id", lid,
                             "--venue-name", entry["display_name"],
                             "--venue-dir", venue_dir,
@@ -807,7 +818,9 @@ def main():
                             "--texconv", steam_paths.TEXCONV)
             if not is_first:
                 cmd += ["--no-clean-stage", "--skip-maps"]
-            if is_last and args.install:
+            if not is_last:
+                cmd += ["--defer-brighten"]
+            elif args.install:
                 cmd += ["--install", args.install]
             run(cmd)
 
@@ -870,7 +883,8 @@ def main():
                      if args.use_default_road_bump_amp
                      else "--no-use-default-road-bump-amp"),
                     "--mesh-coarsening", repr(args.mesh_coarsening),
-                    "--track-shadows", args.track_shadows)
+                    "--track-shadows", args.track_shadows,
+                    "--track-brightness", repr(args.track_brightness))
     preview = track_preview(args.track_dir, args.layout)
     if preview:
         cmd += ["--preview", preview, "--texconv", steam_paths.TEXCONV]

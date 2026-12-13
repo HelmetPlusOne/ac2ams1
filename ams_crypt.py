@@ -14,12 +14,13 @@ MAX_COMMAND_CHARS = 28000
 
 def _prepare_gmt_for_ams1(path, mesh_coarsening=0.0, include_faces=True,
                           drop_flat_tangents=False, max_face_span=None,
-                          use_rz_shadow_shader=False):
+                          use_rz_shadow_shader=False, track_brightness=0.0):
     """Convert rF2 GMT v2.52 exports to AMS1/rF1 GMT v2.20 before encryption."""
     gmt_rf1.convert_file(
         path, mesh_coarsening=mesh_coarsening, include_faces=include_faces,
         drop_flat_tangents=drop_flat_tangents, max_face_span=max_face_span,
-        use_rz_shadow_shader=use_rz_shadow_shader)
+        use_rz_shadow_shader=use_rz_shadow_shader,
+        track_brightness=track_brightness)
 
 
 def _library():
@@ -106,7 +107,7 @@ def _encrypt_with_executable(files, executable, root=None):
 def prepare_gmts_for_ams1(root, mesh_coarsening=0.0, collidable_gmts=None,
                           drop_flat_tangents=False, max_face_span_gmts=None,
                           max_face_span=None, empty_face_gmts=None,
-                          rz_shadow_gmts=None):
+                          rz_shadow_gmts=None, track_brightness=0.0):
     """Convert all unencrypted rF2 GMT v2.52 files under ``root`` to AMS1/rF1 GMT v2.20.
 
     Leaves assets unencrypted so post-processing stages (such as baked vertex-color
@@ -148,7 +149,8 @@ def prepare_gmts_for_ams1(root, mesh_coarsening=0.0, collidable_gmts=None,
             include_faces=include_faces,
             drop_flat_tangents=drop_flat_tangents,
             max_face_span=face_span,
-            use_rz_shadow_shader=(low in rz_shadow))
+            use_rz_shadow_shader=(low in rz_shadow),
+            track_brightness=track_brightness)
         if (empty_face_gmts is not None and face_span
                 and gmt_rf1.rf1_gmt_face_count(path) == 0):
             empty_face_gmts.add(low)
@@ -159,7 +161,8 @@ def prepare_gmts_for_ams1(root, mesh_coarsening=0.0, collidable_gmts=None,
 def encrypt_assets(root, mesh_coarsening=0.0, collidable_gmts=None,
                    drop_flat_tangents=False, max_face_span_gmts=None,
                    max_face_span=None, empty_face_gmts=None,
-                   pre_encrypt_hook=None, rz_shadow_gmts=None):
+                   pre_encrypt_hook=None, rz_shadow_gmts=None,
+                   track_brightness=0.0):
     """Encrypt all loose GMT and DDS assets under a staged location.
 
     When ``collidable_gmts`` is provided (a collection of lowercased GMT
@@ -216,7 +219,8 @@ def encrypt_assets(root, mesh_coarsening=0.0, collidable_gmts=None,
                 include_faces=include_faces,
                 drop_flat_tangents=drop_flat_tangents,
                 max_face_span=face_span,
-                use_rz_shadow_shader=(low in rz_shadow))
+                use_rz_shadow_shader=(low in rz_shadow),
+                track_brightness=track_brightness)
             if (empty_face_gmts is not None and face_span
                     and gmt_rf1.rf1_gmt_face_count(path) == 0):
                 empty_face_gmts.add(low)
