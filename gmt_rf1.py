@@ -673,23 +673,28 @@ def _bbox_corners(bbox_min, bbox_max):
 
 
 def _brighten_material_colors(m_colors, brightness):
-    """Lift GMT material Diffuse/Ambient RGB toward 1.0 by ``brightness``.
+    """Adjust GMT material Diffuse/Ambient RGB by ``brightness`` in [-1.0, 1.0].
 
-    At ``brightness == 0.0`` returns exact input bytes; ``1.0`` lifts all the
-    way to 1.0 (full brightness). Leaves alpha, specular, and emissive
-    unchanged so transparency, specular highlights, and night lighting stay
-    natural.
+    At ``brightness == 0.0`` returns exact input bytes. Positive values lift
+    Diffuse/Ambient RGB toward 1.0; negative values scale them down toward 0.0.
+    Leaves alpha, specular, and emissive unchanged so transparency, specular
+    highlights, and night lighting stay natural.
     """
-    b = float(brightness or 0.0)
-    if b <= 0.0:
+    b = max(-1.0, min(1.0, float(brightness or 0.0)))
+    if b == 0.0:
         return m_colors
-    t = min(1.0, b)
     cols = list(struct.unpack("<16f", m_colors))
     if max(cols[0], cols[1], cols[2], cols[4], cols[5], cols[6]) <= 0.0:
         return m_colors
-    for i in (0, 1, 2, 4, 5, 6):
-        c = max(0.0, min(1.0, cols[i]))
-        cols[i] = c + (1.0 - c) * t
+    if b > 0.0:
+        for i in (0, 1, 2, 4, 5, 6):
+            c = max(0.0, min(1.0, cols[i]))
+            cols[i] = c + (1.0 - c) * b
+    else:
+        scale = 1.0 + b
+        for i in (0, 1, 2, 4, 5, 6):
+            c = max(0.0, min(1.0, cols[i]))
+            cols[i] = c * scale
     return struct.pack("<16f", *cols)
 
 
@@ -867,7 +872,7 @@ def convert_rf2_to_rf1(data, label="GMT", mesh_coarsening=0.0,
             rf2_shader, textures, drop_flat_tangents=drop_flat_tangents,
             use_rz_shadow_shader=use_rz_shadow_shader,
             src_blend=src_blend, dst_blend=dst_blend)
-        if track_brightness > 0.0 and not any(
+        if track_brightness != 0.0 and not any(
             sh.upper() == "RZSHADOWSHADER" for sh, _ in levels
         ):
             m_colors = _brighten_material_colors(m_colors, track_brightness)

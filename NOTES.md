@@ -150,8 +150,9 @@ Verified directly against AMS1's `GameData\Shared\coreshaders.mas` (`PS20_BLINND
   `track_shadows=full` promotes overhead bridges and near-track structures to `Dynamic, Solid`
   alongside up to `<= 300` size-adaptive `Static` casters (`64–512` Solid, `128–256` Texture,
   radius `<= 200m`). Alpha-blended AC shadow/AO decals are mapped to Reiza's native `RZSHADOWSHADER`.
-- Optional `[track] track_brightness` (`0.0`–`1.0`, default `0.0` disabled; CLI `--track-brightness`)
-  provides a global daytime lift at finalize time (compatible with `--skip-geometry`) across GMT
-  material `Diffuse`/`Ambient` RGB (excluding `RZSHADOWSHADER`), `.gdb`/`.scn` daytime ambient
-  lighting (keeping `NightAmbientRGB` dark), and stage-0 diffuse `DXT1`/`DXT3`/`DXT5` DDS textures
-  via RGB565 endpoint remapping prior to AMS1 encryption.
+- Optional `[track] track_brightness` (`-1.0`–`1.0`, default `0.0` disabled; CLI `--track-brightness`)
+  provides a global daytime brightness adjustment (negative to darken, positive to brighten) at
+  finalize time (compatible with `--skip-geometry`) across GMT material `Diffuse`/`Ambient` RGB
+  (excluding `RZSHADOWSHADER`), `.gdb`/`.scn` daytime ambient lighting (keeping cars well-lit and
+  `NightAmbientRGB` dark), and stage-0 diffuse `DXT1`/`DXT3`/`DXT5` DDS textures via RGB565 endpoint
+  remapping prior to AMS1 encryption.

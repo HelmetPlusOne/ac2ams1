@@ -148,22 +148,37 @@ def _lerp_rgb(base, target, t):
 
 
 def gdb_lighting_colors(ambient=192, sun=255, brightness=0.0):
-    """Compute AMS1 .scn/.gdb scene lighting RGB tuples for ``brightness`` in [0, 1].
+    """Compute AMS1 .scn/.gdb scene lighting RGB tuples for ``brightness`` in [-1, 1].
 
-    At ``brightness == 0.0`` returns exact baseline colors. Higher values lift
+    At ``brightness == 0.0`` returns exact baseline colors. Positive values lift
     daytime, sunrise, and sunset ambient lighting up to full brightness at
-    ``1.0`` (``DayAmbientRGB=(255,255,255)``) while keeping night lighting dark.
+    ``1.0`` (``DayAmbientRGB=(255,255,255)``). Negative values gently lower
+    daytime ambient (and keep directional sun mostly intact so cars stay
+    well-lit). Night lighting always remains dark.
     """
-    t = max(0.0, min(1.0, float(brightness or 0.0)))
+    b = max(-1.0, min(1.0, float(brightness or 0.0)))
     amb = max(0, min(255, int(ambient)))
     sn = max(0, min(255, int(sun)))
+    if b >= 0.0:
+        t = b
+        return {
+            "scn_amb": _lerp_rgb((amb, amb, amb), (255, 255, 255), t),
+            "scn_sun": _lerp_rgb((sn, sn, sn), (255, 255, 255), t),
+            "day_amb": _lerp_rgb((165, 165, 170), (255, 255, 255), t),
+            "day_sun": _lerp_rgb((255, 250, 240), (255, 255, 255), t),
+            "sunrise_amb": _lerp_rgb((150, 150, 175), (225, 225, 235), t),
+            "sunset_amb": _lerp_rgb((171, 172, 190), (230, 230, 238), t),
+        }
+    t = -b
+    amb_lo = int(round(amb * 0.5))
+    sn_lo = int(round(sn * 0.8))
     return {
-        "scn_amb": _lerp_rgb((amb, amb, amb), (255, 255, 255), t),
-        "scn_sun": _lerp_rgb((sn, sn, sn), (255, 255, 255), t),
-        "day_amb": _lerp_rgb((165, 165, 170), (255, 255, 255), t),
-        "day_sun": _lerp_rgb((255, 250, 240), (255, 255, 255), t),
-        "sunrise_amb": _lerp_rgb((150, 150, 175), (225, 225, 235), t),
-        "sunset_amb": _lerp_rgb((171, 172, 190), (230, 230, 238), t),
+        "scn_amb": _lerp_rgb((amb, amb, amb), (amb_lo, amb_lo, amb_lo), t),
+        "scn_sun": _lerp_rgb((sn, sn, sn), (sn_lo, sn_lo, sn_lo), t),
+        "day_amb": _lerp_rgb((165, 165, 170), (85, 85, 90), t),
+        "day_sun": _lerp_rgb((255, 250, 240), (205, 200, 192), t),
+        "sunrise_amb": _lerp_rgb((150, 150, 175), (80, 80, 95), t),
+        "sunset_amb": _lerp_rgb((171, 172, 190), (90, 90, 102), t),
     }
 
 
@@ -171,9 +186,14 @@ def _rgb565_brightness_luts(brightness):
     """Build monotonic RGB565 channel lookup tables (5-bit R/B, 6-bit G)."""
     import numpy as np
 
-    t = max(0.0, min(1.0, float(brightness)))
-    gain = 1.0 + 0.80 * t
-    gamma = 1.0 - 0.35 * t
+    b = max(-1.0, min(1.0, float(brightness)))
+    if b >= 0.0:
+        gain = 1.0 + 0.80 * b
+        gamma = 1.0 - 0.35 * b
+    else:
+        t = -b
+        gain = 1.0 - 0.50 * t
+        gamma = 1.0 + 0.50 * t
 
     def _curve(max_val):
         x = np.arange(max_val + 1, dtype=np.float64) / float(max_val)
@@ -184,14 +204,15 @@ def _rgb565_brightness_luts(brightness):
 
 
 def brighten_dds_rgb565(path, brightness, luts=None):
-    """Brighten a DX9 DXT1/DXT3/DXT5 DDS file in-place via its RGB565 endpoints.
+    """Adjust a DX9 DXT1/DXT3/DXT5 DDS file in-place via its RGB565 endpoints.
 
-    Preserves the 128-byte DDS header, mipmap chain, DXT3/DXT5 alpha blocks,
-    and DXT1 opaque vs 1-bit punch-through alpha semantics bit-for-bit.
-    Returns True when the file was modified.
+    Supports ``brightness`` in [-1.0, 1.0] (0.0 is a no-op). Preserves the
+    128-byte DDS header, mipmap chain, DXT3/DXT5 alpha blocks, and DXT1 opaque
+    vs 1-bit punch-through alpha semantics bit-for-bit. Returns True when the
+    file was modified.
     """
-    b = float(brightness or 0.0)
-    if b <= 0.0:
+    b = max(-1.0, min(1.0, float(brightness or 0.0)))
+    if b == 0.0:
         return False
     import numpy as np
 
@@ -269,9 +290,9 @@ def brighten_dds_rgb565(path, brightness, luts=None):
 
 
 def brighten_staged_diffuse_textures(stage, brightness, gmt_dirs=None):
-    """Brighten all diffuse stage-0 DDS files in ``stage/maps`` for AMS1."""
-    b = float(brightness or 0.0)
-    if b <= 0.0:
+    """Adjust all diffuse stage-0 DDS files in ``stage/maps`` for AMS1."""
+    b = max(-1.0, min(1.0, float(brightness or 0.0)))
+    if b == 0.0:
         return 0
     import gmt_rf1
 
@@ -2569,7 +2590,7 @@ def main():
     ap.add_argument("--track-shadows", choices=("baked", "off", "full"), default=None,
                     help="AMS1 track shadow mode: baked (default), off, or full (overrides ac2ams1.ini [track] track_shadows)")
     ap.add_argument("--track-brightness", type=float, default=None,
-                    help="track brightness boost in [0.0, 1.0] (0.0 default disabled, 1.0 maximum brightness; overrides ac2ams1.ini [track] track_brightness)")
+                    help="track brightness adjustment in [-1.0, 1.0] (-1.0 max darkening, 0.0 default disabled, 1.0 max brightness; overrides ac2ams1.ini [track] track_brightness)")
     ap.add_argument("--defer-brighten", action="store_true",
                     help="defer shared stage/maps diffuse DDS brightening and encryption until the final split part")
     ap.add_argument("--layout-id", default=None,
@@ -3076,13 +3097,14 @@ def main():
                      bs["sun_azim_deg"], bs["casters"], bs["verts_shadowed"],
                      bs["verts_total"], bs["receivers"], bs["subdivided_gmts"],
                      bs["alpha_textures"]))
-        if args.track_brightness > 0.0 and not args.defer_brighten:
+        if args.track_brightness != 0.0 and not args.defer_brighten:
             bright_tex = brighten_staged_diffuse_textures(stage_root, args.track_brightness)
-            print("  brightness  track_brightness=%.2f (DayAmbient=%s, lifted %d diffuse DDS textures + GMT materials)"
-                  % (args.track_brightness, lighting["day_amb"], bright_tex))
+            verb = "lifted" if args.track_brightness > 0.0 else "darkened"
+            print("  brightness  track_brightness=%.2f (DayAmbient=%s, %s %d diffuse DDS textures + GMT materials)"
+                  % (args.track_brightness, lighting["day_amb"], verb, bright_tex))
 
     from ams_crypt import encrypt_assets, prepare_gmts_for_ams1
-    if args.defer_brighten and args.track_brightness > 0.0:
+    if args.defer_brighten and args.track_brightness != 0.0:
         prepared = prepare_gmts_for_ams1(
             stage,
             mesh_coarsening=args.mesh_coarsening,

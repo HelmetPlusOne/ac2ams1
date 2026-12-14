@@ -303,10 +303,10 @@ def validate_grass_albedo(value):
 
 
 def validate_track_brightness(brightness):
-    """Validate normalized track_brightness in [0.0, 1.0] and return float."""
+    """Validate normalized track_brightness in [-1.0, 1.0] and return float."""
     if isinstance(brightness, bool):
         raise ValueError(
-            "track_brightness must be between 0.0 and 1.0, got %r"
+            "track_brightness must be between -1.0 and 1.0, got %r"
             % (brightness,)
         )
     try:
@@ -315,9 +315,9 @@ def validate_track_brightness(brightness):
         raise ValueError(
             "track_brightness must be a number, got %r" % (brightness,)
         ) from exc
-    if not math.isfinite(num) or not (0.0 <= num <= 1.0):
+    if not math.isfinite(num) or not (-1.0 <= num <= 1.0):
         raise ValueError(
-            "track_brightness must be between 0.0 and 1.0, got %r"
+            "track_brightness must be between -1.0 and 1.0, got %r"
             % (brightness,)
         )
     return num

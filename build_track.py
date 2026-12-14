@@ -260,7 +260,7 @@ def main():
     ap.add_argument("--track-shadows", choices=("baked", "off", "full"), default=None,
                     help="AMS1 track shadow mode: baked (default), off, or full (overrides ac2ams1.ini [track] track_shadows)")
     ap.add_argument("--track-brightness", type=float, default=None,
-                    help="track brightness boost in [0.0, 1.0] (0.0 default disabled, 0.25 subtle lift, 1.0 maximum brightness; overrides ac2ams1.ini [track] track_brightness)")
+                    help="track brightness adjustment in [-1.0, 1.0] (-1.0 max darkening, 0.0 default disabled, 1.0 max brightness; overrides ac2ams1.ini [track] track_brightness)")
     ap.add_argument("--aiw-narrow-mode", choices=("auto", "on", "off"), default=None,
                     help="narrow/tight-track AIW mode: auto (default), on, or off (overrides ac2ams1.ini [track] aiw_narrow_mode)")
     ap.add_argument("--road-brightness", type=float, default=None,
