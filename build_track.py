@@ -248,10 +248,13 @@ def main():
     ap.add_argument("--texture-scale-min-size", type=int, default=None,
                     help="minimum max(w, h) (inclusive) to scale textures and destination floor bound (overrides ac2ams1.ini [track] texture_scale_min_size; default 1024)")
     ap.add_argument("--road-smoothness", type=float, default=None,
-                    help="road surface smoothing in [0.0, 1.0] mapped uniformly to sigma in [0m, 8m] (0 disables, 0.25 -> 2m default, 1.0 -> 8m max; overrides ac2ams1.ini [track] road_smoothness)")
-    ap.add_argument("--use-default-road-bump-amp",
-                    action=argparse.BooleanOptionalAction, default=None,
-                    help="keep AMS1 default RoadBumpAmp/RumbleBumpAmp from terrain.tdf (default true; false zeroes RoadBumpAmp and RumbleBumpAmp in the copied .tdf; overrides ac2ams1.ini [track] use_default_road_bump_amp)")
+                    help="road surface smoothing in [0.0, 1.0] mapped uniformly to sigma in [0m, 8m] (0 disables, 0.5 -> 4m default, 1.0 -> 8m max; overrides ac2ams1.ini [track] road_smoothness)")
+    ap.add_argument("--use-default-road-bump-amp", type=str, default=None,
+                    metavar="{true,half,false}",
+                    help="AMS1 terrain.tdf procedural bump mode: true (AMS1 default 0.010/13m), half (default; toned down closer to GTR2: RoadBumpAmp=0.004, RoadBumpLen=6.0, RumbleBumpAmp=0.008), or false (0.000; overrides ac2ams1.ini [track] use_default_road_bump_amp)")
+    ap.add_argument("--no-use-default-road-bump-amp",
+                    dest="use_default_road_bump_amp", action="store_const",
+                    const="false", help=argparse.SUPPRESS)
     ap.add_argument("--mesh-coarsening", type=float, default=None,
                     help="deterministic Blender mesh coarsening in [0.0, 1.0] (0.0 disables, 1.0 strongest safe coarsening; overrides ac2ams1.ini [track] mesh_coarsening)")
     ap.add_argument("--track-shadows", choices=("baked", "off", "full"), default=None,
@@ -361,6 +364,13 @@ def main():
             raise SystemExit("--road-smoothness: %s" % exc)
     if args.use_default_road_bump_amp is None:
         args.use_default_road_bump_amp = config["use_default_road_bump_amp"]
+    else:
+        try:
+            args.use_default_road_bump_amp = steam_paths.validate_use_default_road_bump_amp(
+                args.use_default_road_bump_amp, "--use-default-road-bump-amp"
+            )
+        except ValueError as exc:
+            raise SystemExit(str(exc))
     if args.mesh_coarsening is None:
         args.mesh_coarsening = config["mesh_coarsening"]
     else:
@@ -799,9 +809,8 @@ def main():
             cmd = stage_cmd("finalize_track.py", out, "--track-time", args.track_time,
                             "--ambient", args.scene_ambient,
                             "--road-smoothness", repr(args.road_smoothness),
-                            ("--use-default-road-bump-amp"
-                             if args.use_default_road_bump_amp
-                             else "--no-use-default-road-bump-amp"),
+                            "--use-default-road-bump-amp",
+                            args.use_default_road_bump_amp,
                             "--mesh-coarsening", repr(args.mesh_coarsening),
                             "--track-shadows", args.track_shadows,
                             "--track-brightness", repr(args.track_brightness),
@@ -879,9 +888,8 @@ def main():
     cmd = stage_cmd("finalize_track.py", out, "--track-time", args.track_time,
                     "--ambient", args.scene_ambient,
                     "--road-smoothness", repr(args.road_smoothness),
-                    ("--use-default-road-bump-amp"
-                     if args.use_default_road_bump_amp
-                     else "--no-use-default-road-bump-amp"),
+                    "--use-default-road-bump-amp",
+                    args.use_default_road_bump_amp,
                     "--mesh-coarsening", repr(args.mesh_coarsening),
                     "--track-shadows", args.track_shadows,
                     "--track-brightness", repr(args.track_brightness))

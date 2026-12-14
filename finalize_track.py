@@ -2442,15 +2442,54 @@ def stage_end_finish(gmt_dir, maps_dir, barrier_json_path):
     return blocks, info
 
 
+HALF_ROAD_BUMP_AMP = "0.004"
+HALF_ROAD_BUMP_LEN = "6.0"
+HALF_RUMBLE_BUMP_AMP = "0.008"
+
+
+def patch_tdf_road_bump_amp(tdf_text, mode):
+    """Apply ``use_default_road_bump_amp`` mode ('true', 'half', 'false') to a copied AMS1 .tdf.
+
+    - ``true``: keep AMS1's default ``terrain.tdf`` values untouched
+      (``RoadBumpAmp=0.010``, ``RoadBumpLen=13.0``, ``RumbleBumpAmp=0.015``).
+    - ``half``: tone down AMS1's synthetic rolling bumps closer to GTR2's subtle
+      tarmac feel (``RoadBumpAmp=0.004``, ``RoadBumpLen=6.0``,
+      ``RumbleBumpAmp=0.008``).
+    - ``false``: zero ``RoadBumpAmp`` and ``RumbleBumpAmp`` (``0.000``).
+    """
+    if isinstance(mode, bool):
+        mode = "true" if mode else "false"
+    mode = str(mode).strip().lower()
+    if mode == "true":
+        return tdf_text
+    if mode == "half":
+        tdf_text = re.sub(
+            r"(?im)^(\s*RoadBumpAmp\s*=\s*)([^\s#;/]+)",
+            r"\g<1>" + HALF_ROAD_BUMP_AMP, tdf_text,
+        )
+        tdf_text = re.sub(
+            r"(?im)^(\s*RoadBumpLen\s*=\s*)([^\s#;/]+)",
+            r"\g<1>" + HALF_ROAD_BUMP_LEN, tdf_text,
+        )
+        tdf_text = re.sub(
+            r"(?im)^(\s*RumbleBumpAmp\s*=\s*)([^\s#;/]+)",
+            r"\g<1>" + HALF_RUMBLE_BUMP_AMP, tdf_text,
+        )
+        return tdf_text
+    if mode == "false":
+        tdf_text = re.sub(
+            r"(?im)^(\s*RoadBumpAmp\s*=\s*)([^\s#;/]+)", r"\g<1>0.000", tdf_text
+        )
+        tdf_text = re.sub(
+            r"(?im)^(\s*RumbleBumpAmp\s*=\s*)([^\s#;/]+)", r"\g<1>0.000", tdf_text
+        )
+        return tdf_text
+    raise ValueError("Unsupported use_default_road_bump_amp mode: %r" % (mode,))
+
+
 def zero_tdf_road_bump_amp(tdf_text):
     """Zero RoadBumpAmp and RumbleBumpAmp [TRACKVARS] in a copied AMS1 .tdf."""
-    tdf_text = re.sub(
-        r"(?im)^(\s*RoadBumpAmp\s*=\s*)([^\s#;/]+)", r"\g<1>0.000", tdf_text
-    )
-    tdf_text = re.sub(
-        r"(?im)^(\s*RumbleBumpAmp\s*=\s*)([^\s#;/]+)", r"\g<1>0.000", tdf_text
-    )
-    return tdf_text
+    return patch_tdf_road_bump_amp(tdf_text, "false")
 
 
 def gmt_face_keep_set(exported, far_offroad=(), mode="baked"):
@@ -2518,10 +2557,13 @@ def main():
     ap.add_argument("--texconv", default=None,
                     help="path to texconv.exe for converting menu images (defaults to bundled dist texconv.exe)")
     ap.add_argument("--road-smoothness", type=float, default=None,
-                    help="road surface smoothing in [0.0, 1.0] mapped uniformly to sigma in [0m, 8m] (0 disables, 0.25 -> 2m default, 1.0 -> 8m max; default from ac2ams1.ini / 0.25)")
-    ap.add_argument("--use-default-road-bump-amp",
-                    action=argparse.BooleanOptionalAction, default=None,
-                    help="keep AMS1 default RoadBumpAmp/RumbleBumpAmp from terrain.tdf (default from ac2ams1.ini / true; false zeroes RoadBumpAmp and RumbleBumpAmp in the copied .tdf)")
+                    help="road surface smoothing in [0.0, 1.0] mapped uniformly to sigma in [0m, 8m] (0 disables, 0.5 -> 4m default, 1.0 -> 8m max; default from ac2ams1.ini / 0.5)")
+    ap.add_argument("--use-default-road-bump-amp", type=str, default=None,
+                    metavar="{true,half,false}",
+                    help="AMS1 terrain.tdf procedural bump mode: true (AMS1 default), half (default from ac2ams1.ini; toned down closer to GTR2: RoadBumpAmp=0.004, RoadBumpLen=6.0, RumbleBumpAmp=0.008), or false (0.000)")
+    ap.add_argument("--no-use-default-road-bump-amp",
+                    dest="use_default_road_bump_amp", action="store_const",
+                    const="false", help=argparse.SUPPRESS)
     ap.add_argument("--mesh-coarsening", type=float, default=None,
                     help="mesh coarsening strength in [0.0, 1.0] (controls rF1 vertex normal dedup tolerance; default from ac2ams1.ini / 0.0)")
     ap.add_argument("--track-shadows", choices=("baked", "off", "full"), default=None,
@@ -2571,6 +2613,13 @@ def main():
         raise SystemExit("--road-smoothness: %s" % exc)
     if args.use_default_road_bump_amp is None:
         args.use_default_road_bump_amp = _cfg["use_default_road_bump_amp"]
+    else:
+        try:
+            args.use_default_road_bump_amp = steam_paths.validate_use_default_road_bump_amp(
+                args.use_default_road_bump_amp, "--use-default-road-bump-amp"
+            )
+        except ValueError as exc:
+            raise SystemExit(str(exc))
     if args.mesh_coarsening is None:
         args.mesh_coarsening = _cfg["mesh_coarsening"]
     try:
@@ -2883,12 +2932,12 @@ def main():
         raise SystemExit("refusing to stage track without its terrain file: %s" % tdf)
     stage_tdf = os.path.join(stage, venue_dir + ".tdf")
     if not (args.no_clean_stage and os.path.isfile(stage_tdf)):
-        if args.use_default_road_bump_amp:
+        if args.use_default_road_bump_amp == "true":
             shutil.copy2(tdf, stage_tdf)
         else:
             with open(tdf, "r", encoding="utf-8", errors="replace") as f:
                 tdf_text = f.read()
-            write(stage_tdf, zero_tdf_road_bump_amp(tdf_text))
+            write(stage_tdf, patch_tdf_road_bump_amp(tdf_text, args.use_default_road_bump_amp))
 
     aiw = aiw_src
     has_aiw = os.path.exists(aiw)

@@ -30,8 +30,9 @@ import sys
 INI_NAME = "ac2ams1.ini"
 DEFAULT_TEXTURE_SCALE = 1.0
 DEFAULT_TEXTURE_SCALE_MIN_SIZE = 1024
-DEFAULT_ROAD_SMOOTHNESS = 0.25
-DEFAULT_USE_DEFAULT_ROAD_BUMP_AMP = True
+DEFAULT_ROAD_SMOOTHNESS = 0.5
+DEFAULT_USE_DEFAULT_ROAD_BUMP_AMP = "half"
+VALID_USE_DEFAULT_ROAD_BUMP_AMP = ("true", "half", "false")
 DEFAULT_MESH_COARSENING = 0.0
 DEFAULT_TRACK_SHADOWS = "baked"
 VALID_TRACK_SHADOWS = ("baked", "off", "full")
@@ -409,6 +410,23 @@ def parse_bool_option(raw, name):
     raise ValueError("%s must be a boolean (true/false), got %r" % (name, raw))
 
 
+def validate_use_default_road_bump_amp(value, name="use_default_road_bump_amp"):
+    """Validate use_default_road_bump_amp ('true', 'half', or 'false')."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    low = str(value).strip().lower()
+    if low in ("1", "true", "yes", "on"):
+        return "true"
+    if low == "half":
+        return "half"
+    if low in ("0", "false", "no", "off"):
+        return "false"
+    raise ValueError(
+        "%s must be one of %s, got %r"
+        % (name, ", ".join(VALID_USE_DEFAULT_ROAD_BUMP_AMP), value)
+    )
+
+
 def validate_mesh_coarsening(coarsening):
     """Validate normalized mesh_coarsening in [0.0, 1.0] and return float."""
     value = float(coarsening)
@@ -423,7 +441,7 @@ def road_smoothness_to_sigma(smoothness):
     """Map normalized road_smoothness in [0.0, 1.0] uniformly to sigma in [0.0, 8.0] m.
 
       0.0 -> 0.0m (disabled)
-      0.25 -> 2.0m (default)
+      0.5 -> 4.0m (default)
       1.0 -> 8.0m (max)
     """
     value = float(smoothness)
@@ -730,7 +748,7 @@ def load_config(base_dir=None):
         result["road_smooth_sigma"] = road_smoothness_to_sigma(smoothness)
     if parser.has_option("track", "use_default_road_bump_amp"):
         raw = parser.get("track", "use_default_road_bump_amp").strip()
-        result["use_default_road_bump_amp"] = parse_bool_option(
+        result["use_default_road_bump_amp"] = validate_use_default_road_bump_amp(
             raw, "[track] use_default_road_bump_amp"
         )
         result["use_default_road_bump_amp_source"] = "ini"

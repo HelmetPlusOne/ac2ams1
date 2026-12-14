@@ -773,9 +773,9 @@ class StandaloneCliTests(unittest.TestCase):
             self.assertEqual(cfg["texture_scale_source"], "default")
             self.assertEqual(cfg["texture_scale_min_size"], 1024)
             self.assertEqual(cfg["texture_scale_min_size_source"], "default")
-            self.assertEqual(cfg["road_smoothness"], 0.25)
+            self.assertEqual(cfg["road_smoothness"], 0.5)
             self.assertEqual(cfg["road_smoothness_source"], "default")
-            self.assertEqual(cfg["road_smooth_sigma"], 2.0)
+            self.assertEqual(cfg["road_smooth_sigma"], 4.0)
             self.assertEqual(cfg["mesh_coarsening"], 0.0)
             self.assertEqual(cfg["mesh_coarsening_source"], "default")
             self.assertNotIn("strip_unused_gmt_data", cfg)
@@ -2956,21 +2956,34 @@ class StandaloneCliTests(unittest.TestCase):
         self.assertIn("BumpAmp=RoadBumpAmp", zeroed)
         self.assertIn("BumpAmp=RumbleBumpAmp", zeroed)
 
+        halved = finalize_track.patch_tdf_road_bump_amp(sample_tdf, "half")
+        self.assertIn("RoadBumpAmp=%s\n" % finalize_track.HALF_ROAD_BUMP_AMP, halved)
+        self.assertIn("RoadBumpLen=%s\n" % finalize_track.HALF_ROAD_BUMP_LEN, halved)
+        self.assertIn("RumbleBumpAmp=%s\n" % finalize_track.HALF_RUMBLE_BUMP_AMP, halved)
+        self.assertIn("RumbleBumpLen=8.0\n", halved)
+        self.assertIn("BumpAmp=RoadBumpAmp", halved)
+        self.assertIn("BumpWavelen=RoadBumpLen", halved)
+        self.assertIn("BumpAmp=RumbleBumpAmp", halved)
+
+        kept = finalize_track.patch_tdf_road_bump_amp(sample_tdf, "true")
+        self.assertEqual(kept, sample_tdf)
+
         with tempfile.TemporaryDirectory() as root:
             # Default when ini is absent
             cfg = steam_paths.load_config(root)
-            self.assertTrue(cfg["use_default_road_bump_amp"])
+            self.assertEqual(cfg["use_default_road_bump_amp"], "half")
             self.assertEqual(cfg["use_default_road_bump_amp_source"], "default")
 
-            # Explicit false in ac2ams1.ini
+            # Explicit true / half / false in ac2ams1.ini
             ini = os.path.join(root, "ac2ams1.ini")
-            with open(ini, "w", encoding="utf-8") as f:
-                f.write("[track]\nuse_default_road_bump_amp=false\n")
-            cfg = steam_paths.load_config(root)
-            self.assertFalse(cfg["use_default_road_bump_amp"])
-            self.assertEqual(cfg["use_default_road_bump_amp_source"], "ini")
+            for raw_val, expected in (("true", "true"), ("half", "half"), ("false", "false")):
+                with open(ini, "w", encoding="utf-8") as f:
+                    f.write("[track]\nuse_default_road_bump_amp=%s\n" % raw_val)
+                cfg = steam_paths.load_config(root)
+                self.assertEqual(cfg["use_default_road_bump_amp"], expected)
+                self.assertEqual(cfg["use_default_road_bump_amp_source"], "ini")
 
-            # Invalid boolean raises ValueError
+            # Invalid value raises ValueError
             with open(ini, "w", encoding="utf-8") as f:
                 f.write("[track]\nuse_default_road_bump_amp=maybe\n")
             with self.assertRaises(ValueError):
@@ -2999,13 +3012,24 @@ class StandaloneCliTests(unittest.TestCase):
             venue_dir = finalize_track.venue_dir_name(venue)
             stage_tdf = os.path.join(out_dir, "ams1", venue_dir, venue_dir + ".tdf")
 
-            with mock.patch.object(sys, "argv", ["finalize_track.py", out_dir, "--use-default-road-bump-amp"]), \
+            with mock.patch.object(sys, "argv", ["finalize_track.py", out_dir, "--use-default-road-bump-amp", "true"]), \
                     mock.patch("ams_crypt.encrypt_assets", return_value=3):
                 finalize_track.main()
             with open(stage_tdf, encoding="utf-8") as f:
                 tdf_default = f.read()
             self.assertIn("RoadBumpAmp=0.010", tdf_default)
+            self.assertIn("RoadBumpLen=13.0", tdf_default)
             self.assertIn("RumbleBumpAmp=0.015", tdf_default)
+
+            with mock.patch.object(sys, "argv", ["finalize_track.py", out_dir, "--use-default-road-bump-amp", "half"]), \
+                    mock.patch("ams_crypt.encrypt_assets", return_value=3):
+                finalize_track.main()
+            with open(stage_tdf, encoding="utf-8") as f:
+                tdf_half = f.read()
+            self.assertIn("RoadBumpAmp=%s" % finalize_track.HALF_ROAD_BUMP_AMP, tdf_half)
+            self.assertIn("RoadBumpLen=%s" % finalize_track.HALF_ROAD_BUMP_LEN, tdf_half)
+            self.assertIn("RumbleBumpAmp=%s" % finalize_track.HALF_RUMBLE_BUMP_AMP, tdf_half)
+            self.assertIn("RumbleBumpLen=8.0", tdf_half)
 
             with mock.patch.object(sys, "argv", ["finalize_track.py", out_dir, "--no-use-default-road-bump-amp"]), \
                     mock.patch("ams_crypt.encrypt_assets", return_value=3):
@@ -3977,7 +4001,7 @@ class StandaloneCliTests(unittest.TestCase):
 
             # Grouped check_setup output separates CLI, INI, and defaults
             with open(ini, "w", encoding="utf-8") as f:
-                f.write("[track]\nroad_brightness=2.0\ntree_brightness=1.0\nroad_smoothness=0.25\n")
+                f.write("[track]\nroad_brightness=2.0\ntree_brightness=1.0\nroad_smoothness=0.5\nuse_default_road_bump_amp=half\n")
             buf = io.StringIO()
             with mock.patch.object(steam_paths, "APP_DIR", root), \
                  contextlib.redirect_stdout(buf):
@@ -3989,7 +4013,8 @@ class StandaloneCliTests(unittest.TestCase):
             self.assertIn("(from INI)", out)
             self.assertIn("road_brightness=2.0", out)
             self.assertIn("tree_brightness=1.0 (default)", out)
-            self.assertIn("road_smoothness=0.25 (default)", out)
+            self.assertIn("road_smoothness=0.5 (default)", out)
+            self.assertIn("use_default_road_bump_amp=half (default)", out)
             self.assertIn("(defaults)", out)
 
         # Shipped ac2ams1.ini values must all match TRACK_CONFIG_DEFAULTS
