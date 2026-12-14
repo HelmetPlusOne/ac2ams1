@@ -4467,13 +4467,16 @@ class StandaloneCliTests(unittest.TestCase):
                         "wp_branchID=(0)\n" % float(zi)
                     )
 
-            # In full mode, bridge starts with a Static caster; Dynamic promotion upgrades it.
+            # In full mode, bridge starts with a Static caster; Dynamic promotion upgrades it
+            # and clears shadow_receiver so bridges never self-shadow in gMotor 2.0.
             exported = [
                 {
                     "gmt": heavy_name, "render": True, "physical": False,
                     "tris": len(tris), "radius": 35.0,
                     "shadow": ("Solid", 256),  # Static from shadow_caster(mode="full")
+                    "shadow_receiver": True,
                     "_meta": {"render": True, "cast_shadows": True, "upward": 0.4,
+                              "ground_like": False, "track_surface": True,
                               "rf2_material": "bridge_mat", "tris": len(tris)},
                 },
                 {
@@ -4489,6 +4492,7 @@ class StandaloneCliTests(unittest.TestCase):
             )
             self.assertEqual(br["bridges"], 1)
             self.assertEqual(exported[0]["shadow"], ("Solid", 256, "Dynamic"))
+            self.assertFalse(exported[0]["shadow_receiver"])
 
             # Budget prioritizes Dynamic bridge ahead of Static props.
             bud = finalize_track.apply_shadow_caster_budget(
@@ -4527,11 +4531,30 @@ class StandaloneCliTests(unittest.TestCase):
             self.assertNotIn(heavy_name.lower(), keep)
             self.assertIn(proxy["gmt"].lower(), keep)
 
-        # 2. RZShadowShader detection & GMT conversion (SrcAlpha/InvSrcAlpha only).
+        # 2. Vertical near-track bridges/gantries/guardrails (track_surface=True,
+        # ground_like=False) must NOT be shadow receivers, while real ground/kerbs are.
+        bridge_ts_meta = {
+            "render": True, "cast_shadows": True, "decal": False, "backdrop": False,
+            "alpha_test": False, "needs_blend": False, "shader": "ksPerPixel",
+            "ac_material": "bridges", "rf2_material": "bridges",
+            "ground_like": False, "track_surface": True, "upward": 0.35,
+        }
+        gantry_ts_meta = dict(bridge_ts_meta, ac_material="adv_add", rf2_material="adv_add", upward=0.33)
+        guardrail_ts_meta = dict(bridge_ts_meta, ac_material="metals", rf2_material="metals", upward=0.82)
+        kerb_gl_meta = dict(bridge_ts_meta, ac_material="curb-NM", rf2_material="curb_nm", ground_like=True, upward=0.668)
+        grass_ts_meta = dict(bridge_ts_meta, ac_material="BBgrass", rf2_material="BBgrass_2", upward=0.0)
+        self.assertFalse(finalize_track.is_shadow_receiver(bridge_ts_meta, {"render": True, "physical": False}, "baked"))
+        self.assertFalse(finalize_track.is_shadow_receiver(gantry_ts_meta, {"render": True, "physical": False}, "baked"))
+        self.assertFalse(finalize_track.is_shadow_receiver(guardrail_ts_meta, {"render": True, "physical": False}, "baked"))
+        self.assertTrue(finalize_track.is_shadow_receiver(kerb_gl_meta, {"render": True, "physical": False}, "baked"))
+        self.assertTrue(finalize_track.is_tree_or_grass_object(grass_ts_meta, {"render": True, "physical": False}))
+
+        # 3. RZShadowShader detection & GMT conversion (SrcAlpha/InvSrcAlpha only),
+        # including ground shadow decals sitting directly on track_surface=True.
         shadow_decal_meta = {
             "render": True, "decal": True, "needs_blend": True,
-            "alpha_test": False, "backdrop": False, "track_surface": False,
-            "ac_material": "bridge_shadow_decal", "rf2_material": "bridge_shadow",
+            "alpha_test": False, "backdrop": False, "track_surface": True, "ground_like": True,
+            "ac_material": "shadow_serraglio", "rf2_material": "shadow_serraglio",
             "textures": {"txDiffuse": "bridge_shadow1.dds"},
         }
         ao_decal_meta = {

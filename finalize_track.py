@@ -533,7 +533,7 @@ def is_rz_shadow_decal(meta, row=None):
         return False
     if not meta.get("decal") or not meta.get("needs_blend"):
         return False
-    if meta.get("alpha_test") or meta.get("backdrop") or meta.get("track_surface"):
+    if meta.get("alpha_test") or meta.get("backdrop"):
         return False
     fields = (
         str(meta.get("ac_material") or ""),
@@ -573,9 +573,16 @@ def is_shadow_receiver(meta, row, mode="baked"):
     mat_prefix = str(meta.get("rf2_material", "")).split("_", 1)[0].lower()
     if row.get("physical") and mat_prefix in DRIVABLE_PREFIXES:
         return True
-    if meta.get("ground_like") or meta.get("track_surface"):
+    if meta.get("ground_like"):
         return True
-    if mat_prefix in DRIVABLE_PREFIXES and float(meta.get("upward", 0.0)) >= 0.7:
+    upward = float(meta.get("upward", 0.0))
+    if upward >= 0.7 and mat_prefix in DRIVABLE_PREFIXES:
+        return True
+    # ``track_surface`` in convert_track.py means "near the racing line" (so
+    # vertical bridges, gantries, billboards, guardrails, and walls carry it
+    # with ground_like=False). Only treat bare track_surface as a receiver when
+    # ground_like wasn't explicitly cleared and the mesh faces upward.
+    if meta.get("track_surface") and meta.get("ground_like") is None and upward >= 0.7:
         return True
     return False
 
@@ -595,7 +602,7 @@ def is_tree_or_grass_object(meta, row=None):
         return False
     if meta.get("decal") or meta.get("backdrop"):
         return False
-    if meta.get("ground_like") or meta.get("track_surface"):
+    if meta.get("ground_like") or (meta.get("track_surface") and float(meta.get("upward", 0.0)) >= 0.7):
         return False
     if row is not None and row.get("physical"):
         return False
@@ -816,6 +823,7 @@ def apply_overhead_bridge_casters(exported, gmt_dir=None, aiw_path=None,
     kept = detected[:cap]
     for _neg_area, _neg_span, _idx, row, map_size in kept:
         row["shadow"] = ("Solid", map_size, "Dynamic")
+        row["shadow_receiver"] = False
         row["_bridge_caster"] = True
     return {"bridges": len(kept), "dropped": max(0, len(detected) - len(kept))}
 
@@ -870,7 +878,7 @@ def apply_near_track_structure_casters(exported, gmt_dir=None, aiw_path=None,
             continue
         if is_tree_or_grass_object(meta, row=row):
             continue
-        if meta.get("ground_like") or meta.get("track_surface"):
+        if meta.get("ground_like"):
             continue
         if float(meta.get("upward", 0.0)) >= 0.7:
             continue
@@ -932,6 +940,7 @@ def apply_near_track_structure_casters(exported, gmt_dir=None, aiw_path=None,
     kept = detected[:remaining]
     for _neg_score, _edge_dist, _idx, row, map_size in kept:
         row["shadow"] = ("Solid", map_size, "Dynamic")
+        row["shadow_receiver"] = False
         row["_structure_caster"] = True
     return {
         "structures": len(kept),
@@ -1060,6 +1069,7 @@ def stage_shadow_proxies(exported, gmt_dir, stage_gmts_dir, used_instances,
             "tris": proxy_tris,
         }
         row["shadow"] = None
+        row["shadow_receiver"] = False
         blocks.append(
             "Instance=%s\n{\n"
             "  MeshFile=%s CollTarget=False HATTarget=False %s LODIn=(0.0) LODOut=(%.1f)\n}\n"
@@ -1121,7 +1131,13 @@ def apply_shadow_receiver_budget(exported, gmt_dir=None, aiw_path=None,
     for idx, row in enumerate(candidates):
         meta = row.get("_meta") or {}
         mat_prefix = str(meta.get("rf2_material", "")).split("_", 1)[0].lower()
-        is_road = bool(meta.get("track_surface")) or mat_prefix in ROAD_RECEIVER_PREFIXES
+        is_road = (
+            mat_prefix in ROAD_RECEIVER_PREFIXES
+            or (
+                bool(meta.get("track_surface"))
+                and (bool(meta.get("ground_like")) or float(meta.get("upward", 0.0)) >= 0.7)
+            )
+        )
         is_phys = bool(row.get("physical"))
         tier = 0 if is_road else (1 if is_phys else 2)
 
@@ -1256,7 +1272,7 @@ def ams_lod_range(meta, row):
         return lin, lout
     if meta is None or row.get("physical") or meta.get("backdrop"):
         return 0.0, 0.0
-    if meta.get("ground_like") or meta.get("track_surface"):
+    if meta.get("ground_like") or (meta.get("track_surface") and float(meta.get("upward", 0.0)) >= 0.7):
         return 0.0, 0.0
     shader = meta.get("shader") or ""
     r = float(row.get("radius") or meta.get("radius") or 0.0)
@@ -2810,7 +2826,10 @@ def main():
         )
 
     # Prioritize and cap ShadowCaster and ShadowReceiver instances for AMS1's
-    # Shadow Cache and DX9 projected shadow pass.
+    # Shadow Cache and DX9 projected shadow pass. Never allow any live caster
+    # (or ShadowObject source mesh) to also be ShadowReceiver=True, since
+    # gMotor 2.0's depthless L2ShadowProject causes flickering black self-shadows
+    # on bridges, gantries, and trackside structures.
     shadow_budget = apply_shadow_caster_budget(
         exported,
         mode=args.track_shadows,
@@ -2818,6 +2837,9 @@ def main():
         aiw_path=aiw_src,
         src_name_map=staged_to_src,
     )
+    for row in exported:
+        if row.get("shadow") is not None or row.get("shadow_proxy") is not None:
+            row["shadow_receiver"] = False
     receiver_budget = apply_shadow_receiver_budget(
         exported,
         gmt_dir=gmt_dir,
