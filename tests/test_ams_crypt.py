@@ -4601,6 +4601,78 @@ class StandaloneCliTests(unittest.TestCase):
         self.assertNotIn(b"RZSHADOWSHADER\x00", opaque_out)
         self.assertIn(b"L2DIFFUSET0\x00", opaque_out)
 
+    def test_track_ai_range_config_and_aiw_output(self):
+        import io
+        from contextlib import redirect_stdout
+        import check_setup
+        import make_aiw
+        import steam_paths
+        import vcr_aiw
+
+        self.assertEqual(steam_paths.DEFAULT_TRACK_AI_RANGE, 0.1)
+        self.assertEqual(steam_paths.TRACK_CONFIG_DEFAULTS["track_ai_range"], 0.1)
+        self.assertEqual(make_aiw.DEFAULT_AI_RANGE, 0.1)
+
+        with tempfile.TemporaryDirectory() as root:
+            cfg_def = steam_paths.load_config(base_dir=root)
+            self.assertAlmostEqual(cfg_def["track_ai_range"], 0.1)
+            self.assertEqual(cfg_def["track_ai_range_source"], "default")
+
+            ini_path = os.path.join(root, steam_paths.INI_NAME)
+            with open(ini_path, "w", encoding="utf-8") as f:
+                f.write("[track]\ntrack_ai_range=0.55\n")
+            cfg_ini = steam_paths.load_config(base_dir=root)
+            self.assertAlmostEqual(cfg_ini["track_ai_range"], 0.55)
+            self.assertEqual(cfg_ini["track_ai_range_source"], "ini")
+
+            # Boundary values accepted
+            self.assertAlmostEqual(steam_paths.validate_track_ai_range(0.0), 0.0)
+            self.assertAlmostEqual(steam_paths.validate_track_ai_range(0.95), 0.95)
+            self.assertAlmostEqual(steam_paths.validate_track_ai_range("0.55"), 0.55)
+
+            # Out-of-range / invalid values rejected
+            for bad in (-0.01, 0.96, 1.0, float("nan"), float("inf"), True, False, "bogus"):
+                with self.assertRaises(ValueError):
+                    steam_paths.validate_track_ai_range(bad)
+
+            with open(ini_path, "w", encoding="utf-8") as f:
+                f.write("[track]\ntrack_ai_range=1.2\n")
+            with self.assertRaises(ValueError):
+                steam_paths.load_config(base_dir=root)
+
+            # check_setup prints track_ai_range
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                check_setup.check(need_blender=False, track_ai_range=0.55)
+            self.assertIn("track_ai_range=0.55", buf.getvalue())
+
+            # vcr_aiw writes configured AIRange into .AIW
+            aiw_path = os.path.join(root, "test.AIW")
+            wps = [(0.0, 0.0, 0.0, 6.0), (0.0, 0.0, 5.0, 6.0), (5.0, 0.0, 5.0, 6.0), (5.0, 0.0, 0.0, 6.0)]
+            wp_meta = [
+                {
+                    "perp": (1.0, 0.0, 0.0), "normal": (0.0, 1.0, 0.0),
+                    "road_l": -6.0, "road_r": 6.0, "far_l": -8.0, "far_r": 8.0,
+                    "coll_l": -10.0, "coll_r": 10.0, "dry_lat": 0.0,
+                    "wet_lat": 0.0, "groove_lat": 0.0,
+                    "ev_mult": 1.0, "test_speed": 25.0,
+                }
+                for _ in wps
+            ]
+            starts = [((0.0, 0.0, 0.0), 0.0, "GRID_0")]
+            grid_offsets = [(0.0, 0.0) for _ in wps]
+            class _NoSolid:
+                def nearest(self, *a, **kw): return None
+                def below(self, *a, **kw): return None
+            vcr_aiw._write_ams1_aiw_file(
+                aiw_path, wps, wp_meta, starts, None, [], [],
+                _NoSolid(), 20.0, 6.0, 13.0, 10.0, 2.0, 4.5,
+                grid_offsets, 0, ai_range=0.55,
+            )
+            with open(aiw_path, encoding="utf-8") as af:
+                aiw_txt = af.read()
+            self.assertIn("AIRange=(0.5500)", aiw_txt)
+
 
 if __name__ == "__main__":
     unittest.main()

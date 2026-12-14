@@ -36,6 +36,7 @@ COLLISION_PROBE_MAX = 30.0 # max collision probe distance (m)
 OPEN_STAGE_GAP = 25.0      # start-to-end XZ gap (m) classifying an open stage
 VALID_NARROW_MODES = ("auto", "on", "off")
 DEFAULT_NARROW_MODE = "auto"
+DEFAULT_AI_RANGE = 0.1
 NARROW_WIDTH_THRESHOLD = 7.5      # median paved width (m) activating narrow-track AIW
 TIGHT_TURN_DEG_THRESHOLD = 32.0   # max turn angle at 4.5 m spacing (~R <= 8.1 m)
 NARROW_MIN_SPACING = 1.5          # minimum waypoint spacing (m) for tight karting hairpins
@@ -3688,7 +3689,7 @@ def synthesize_slice_spawns(drivable_wps, wp_meta, ground, count=6):
 
 
 def build(track_dir, out_path, layout, narrow_mode=DEFAULT_NARROW_MODE,
-          slice_spec=None):
+          slice_spec=None, ai_range=DEFAULT_AI_RANGE):
     diagnostics = out_path + ".memory.log"
     with open(diagnostics, "w", encoding="utf-8") as f:
         f.write("AIW memory diagnostics | python=%s | pointer_bits=%d | %s\n" %
@@ -3704,6 +3705,9 @@ def build(track_dir, out_path, layout, narrow_mode=DEFAULT_NARROW_MODE,
     # is only right inside content\tracks; a track converted from anywhere
     # else (an extracted zip) lost AC's global surfaces.ini that way.
     import steam_paths
+    ai_range = steam_paths.validate_track_ai_range(
+        DEFAULT_AI_RANGE if ai_range is None else ai_range
+    )
     surf = convert_track.load_surfaces(layout_root, steam_paths.AC_DIR)
     # As mesh names carry them: without the digit some tracks write into the
     # key (convert_track.key_stem).
@@ -4146,7 +4150,7 @@ def build(track_dir, out_path, layout, narrow_mode=DEFAULT_NARROW_MODE,
     a("WorstAdjust=(0.8000)")
     a("MidAdjust=(1.0000)")
     a("BestAdjust=(1.1500)")
-    a("AIRange=(0.0500)")
+    a("AIRange=(%.4f)" % ai_range)
     a("AIDraftStickiness=(3.0000)")
 
     main_scores = []
@@ -4328,6 +4332,8 @@ if __name__ == "__main__":
     ap.add_argument("--narrow-mode", choices=VALID_NARROW_MODES,
                     default=DEFAULT_NARROW_MODE,
                     help="narrow/tight-track AIW mode: auto (default), on, or off")
+    ap.add_argument("--ai-range", type=float, default=DEFAULT_AI_RANGE,
+                    help="AIW AIRange in [0.0, 0.95] controlling .rcd talent Speed spread (default 0.1)")
     ap.add_argument("--slice", default=None,
                     help="optional slice_spec.json from track_slice.plan_slices")
     args = ap.parse_args()
@@ -4336,4 +4342,5 @@ if __name__ == "__main__":
         with open(args.slice, "r", encoding="utf-8") as sf:
             slice_spec = json.load(sf)
     build(args.track_dir, args.out_path, args.layout,
-          narrow_mode=args.narrow_mode, slice_spec=slice_spec)
+          narrow_mode=args.narrow_mode, slice_spec=slice_spec,
+          ai_range=args.ai_range)

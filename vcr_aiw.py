@@ -698,7 +698,7 @@ def build_vcr_starting_grid(wps, wp_meta, ground, wall_probe,
 def _write_ams1_aiw_file(out_path, wps, wp_meta, starts, pl, pit_boxes, pit_teams,
                          solid_probe, length, sec1_len, sec2_len, lap_time,
                          groove_w, eff_lane_spacing, grid_path_offsets, start_wp,
-                         narrow_active=False):
+                         narrow_active=False, ai_range=make_aiw.DEFAULT_AI_RANGE):
     n = len(wps)
     total_wp = n + (len(pl["lane"]) + len(pit_teams) if pl else 0)
     L = []
@@ -777,7 +777,7 @@ def _write_ams1_aiw_file(out_path, wps, wp_meta, starts, pl, pit_boxes, pit_team
     a("WorstAdjust=(0.8000)")
     a("MidAdjust=(1.0000)")
     a("BestAdjust=(1.1500)")
-    a("AIRange=(0.0500)")
+    a("AIRange=(%.4f)" % ai_range)
     a("AIDraftStickiness=(3.0000)")
 
     main_scores = []
@@ -912,8 +912,13 @@ def _write_ams1_aiw_file(out_path, wps, wp_meta, starts, pl, pit_boxes, pit_team
         f.write("\n".join(L) + "\n")
 
 
-def build_aiw_from_vcr(vcr_path, out_path=None, preferred_slot=0, search_roots=None):
+def build_aiw_from_vcr(vcr_path, out_path=None, preferred_slot=0, search_roots=None,
+                       ai_range=None):
     """End-to-end AMS1 .Vcr -> .AIW generator."""
+    if ai_range is None:
+        ai_range = steam_paths.load_config()["track_ai_range"]
+    else:
+        ai_range = steam_paths.validate_track_ai_range(ai_range)
     vcr_path = os.path.abspath(vcr_path)
     if not os.path.isfile(vcr_path):
         raise FileNotFoundError("VCR replay file not found: %s" % vcr_path)
@@ -1053,7 +1058,7 @@ def build_aiw_from_vcr(vcr_path, out_path=None, preferred_slot=0, search_roots=N
         out_path, wps, wp_meta, starts, pl, pit_boxes, pit_teams,
         solid_probe, length, sec1_len, sec2_len, lap_time, groove_w,
         eff_lane_spacing, grid_path_offsets, start_wp,
-        narrow_active=narrow_active,
+        narrow_active=narrow_active, ai_range=ai_range,
     )
 
     dest_aiw_path = os.path.join(track_dir, target_aiw_name)
@@ -1086,9 +1091,11 @@ def main(argv=None):
     ap.add_argument("vcr", help="Path to AMS1 .Vcr replay file")
     ap.add_argument("--out", default=None, help="Output .AIW path (default: next to .Vcr with .AIW extension)")
     ap.add_argument("--slot", type=int, default=0, help="Preferred car slot index (default: 0 = PLAYER)")
+    ap.add_argument("--ai-range", type=float, default=None, help="AIW AIRange in [0.0, 0.95] (default from ac2ams1.ini [track] track_ai_range)")
     args = ap.parse_args(argv)
     try:
-        build_aiw_from_vcr(args.vcr, out_path=args.out, preferred_slot=args.slot)
+        build_aiw_from_vcr(args.vcr, out_path=args.out, preferred_slot=args.slot,
+                           ai_range=args.ai_range)
         return 0
     except Exception as exc:
         print("Error: %s" % exc, file=sys.stderr)

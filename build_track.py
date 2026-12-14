@@ -263,6 +263,8 @@ def main():
                     help="track brightness adjustment in [-1.0, 1.0] (-1.0 max darkening, 0.0 default disabled, 1.0 max brightness; overrides ac2ams1.ini [track] track_brightness)")
     ap.add_argument("--aiw-narrow-mode", choices=("auto", "on", "off"), default=None,
                     help="narrow/tight-track AIW mode: auto (default), on, or off (overrides ac2ams1.ini [track] aiw_narrow_mode)")
+    ap.add_argument("--track-ai-range", type=float, default=None,
+                    help="AIW AIRange in [0.0, 0.95] controlling .rcd talent Speed spread (default 0.1 matching built-in Reiza tracks; overrides ac2ams1.ini [track] track_ai_range)")
     ap.add_argument("--road-brightness", type=float, default=None,
                     help="tarmac road texture RGB multiplier in [0.1, 10.0] (default 1.0 disabled; overrides ac2ams1.ini [track] road_brightness)")
     ap.add_argument("--preserve-road-brightness",
@@ -402,6 +404,13 @@ def main():
         args.aiw_narrow_mode = config["aiw_narrow_mode"]
     else:
         args.aiw_narrow_mode = steam_paths.validate_aiw_narrow_mode(args.aiw_narrow_mode)
+    if args.track_ai_range is None:
+        args.track_ai_range = config["track_ai_range"]
+    else:
+        try:
+            args.track_ai_range = steam_paths.validate_track_ai_range(args.track_ai_range)
+        except ValueError as exc:
+            raise SystemExit("--track-ai-range: %s" % exc)
     if args.road_brightness is None:
         args.road_brightness = config["road_brightness"]
     else:
@@ -538,6 +547,7 @@ def main():
                              track_time=args.track_time,
                              track_brightness=args.track_brightness,
                              aiw_narrow_mode=args.aiw_narrow_mode,
+                             track_ai_range=args.track_ai_range,
                              road_brightness=args.road_brightness,
                              preserve_road_brightness=args.preserve_road_brightness,
                              tree_brightness=args.tree_brightness,
@@ -769,6 +779,7 @@ def main():
             step(4, "waypoints, grid and pit lane [Part %d/%d]" % (k, n_tot))
             run(stage_cmd("make_aiw.py", args.track_dir, aiw_out,
                           "--narrow-mode", args.aiw_narrow_mode,
+                          "--ai-range", repr(args.track_ai_range),
                           "--slice", entry["spec"], *lay))
 
             step(5, "trackside cameras [Part %d/%d]" % (k, n_tot))
@@ -843,7 +854,8 @@ def main():
 
     step(4, "waypoints, grid and pit lane")
     run(stage_cmd("make_aiw.py", args.track_dir, os.path.join(out, track + ".AIW"),
-                  "--narrow-mode", args.aiw_narrow_mode, *lay))
+                  "--narrow-mode", args.aiw_narrow_mode,
+                  "--ai-range", repr(args.track_ai_range), *lay))
 
     step(5, "trackside cameras")
     run(stage_cmd("make_cam.py", args.track_dir, os.path.join(out, track + ".cam"),

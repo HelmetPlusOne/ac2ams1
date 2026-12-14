@@ -40,6 +40,8 @@ DEFAULT_TRACK_TIME = "08:00"
 DEFAULT_TRACK_LATITUDE = 50.44  # Circuit de Spa-Francorchamps latitude (50.44 deg N)
 DEFAULT_AIW_NARROW_MODE = "auto"
 VALID_AIW_NARROW_MODES = ("auto", "on", "off")
+DEFAULT_TRACK_AI_RANGE = 0.1
+MAX_TRACK_AI_RANGE = 0.95
 DEFAULT_TRACK_SPLIT_DISTANCE_KM = "auto"
 MIN_TRACK_SPLIT_DISTANCE_KM = 0.25
 DEFAULT_TRACK_SPLIT_CROP_DISTANCE_M = 400.0
@@ -195,6 +197,7 @@ TRACK_CONFIG_DEFAULTS = {
     "track_time": DEFAULT_TRACK_TIME,
     "track_brightness": DEFAULT_TRACK_BRIGHTNESS,
     "aiw_narrow_mode": DEFAULT_AIW_NARROW_MODE,
+    "track_ai_range": DEFAULT_TRACK_AI_RANGE,
     "road_brightness": DEFAULT_ROAD_BRIGHTNESS,
     "preserve_road_brightness": DEFAULT_PRESERVE_ROAD_BRIGHTNESS,
     "tree_brightness": DEFAULT_TREE_BRIGHTNESS,
@@ -371,6 +374,25 @@ def validate_aiw_narrow_mode(mode):
             % (", ".join(VALID_AIW_NARROW_MODES), mode)
         )
     return val
+
+
+def validate_track_ai_range(value):
+    """Validate track_ai_range in [0.0, 0.95] for AIW AIRange."""
+    if isinstance(value, bool):
+        raise ValueError(
+            "track_ai_range must be between 0.0 and %.2f, got %r"
+            % (MAX_TRACK_AI_RANGE, value)
+        )
+    try:
+        num = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("track_ai_range must be a number, got %r" % (value,)) from exc
+    if not math.isfinite(num) or not (0.0 <= num <= MAX_TRACK_AI_RANGE):
+        raise ValueError(
+            "track_ai_range must be between 0.0 and %.2f, got %r"
+            % (MAX_TRACK_AI_RANGE, value)
+        )
+    return num
 
 
 def validate_track_shadows(mode):
@@ -662,6 +684,8 @@ def load_config(base_dir=None):
         "track_brightness_source": "default",
         "aiw_narrow_mode": DEFAULT_AIW_NARROW_MODE,
         "aiw_narrow_mode_source": "default",
+        "track_ai_range": DEFAULT_TRACK_AI_RANGE,
+        "track_ai_range_source": "default",
         "surface_albedo": DEFAULT_SURFACE_ALBEDO,
         "surface_albedo_source": "default",
         "cutout_albedo": DEFAULT_CUTOUT_ALBEDO,
@@ -791,6 +815,14 @@ def load_config(base_dir=None):
         raw = parser.get("track", "aiw_narrow_mode").strip()
         result["aiw_narrow_mode"] = validate_aiw_narrow_mode(raw)
         result["aiw_narrow_mode_source"] = "ini"
+    if parser.has_option("track", "track_ai_range"):
+        raw = parser.get("track", "track_ai_range").strip()
+        try:
+            ai_range = validate_track_ai_range(raw)
+        except ValueError as exc:
+            raise ValueError("[track] %s" % exc) from exc
+        result["track_ai_range"] = ai_range
+        result["track_ai_range_source"] = "ini"
     if parser.has_option("track", "road_brightness"):
         raw = parser.get("track", "road_brightness").strip()
         try:
