@@ -11,10 +11,13 @@ import gzip
 import math
 import os
 import re
+import shutil
 import struct
 import sys
+import tempfile
 import numpy as np
 
+import ams_crypt
 import gmt_rf1
 import make_aiw
 import steam_paths
@@ -315,12 +318,10 @@ def load_ams1_track_geometry(scn_path, ams1_root):
         except OSError:
             pass
 
-    road_tris = _TriBuffer()
-    solid_tris = _TriBuffer()
-    gates = {}
+    gate_names = ("xfinish", "xsector1", "xsector2", "xpitin", "xpitout")
+    gate_entries = {}
+    mesh_entries = []
     seen_gmts = set()
-    road_mesh_cnt = 0
-    solid_mesh_cnt = 0
 
     for m in re.finditer(r"MeshFile=([^\s]+)(.*)", txt, re.I):
         gmt_name = m.group(1).strip()
@@ -329,15 +330,9 @@ def load_ams1_track_geometry(scn_path, ams1_root):
         base_lo = os.path.splitext(os.path.basename(key_lo))[0]
         gp = gmt_lut.get(key_lo)
 
-        if base_lo in ("xfinish", "xsector1", "xsector2", "xpitin", "xpitout"):
-            if gp:
-                bb = gmt_rf1.gmt_bbox_xyz(gp)
-                if bb:
-                    gates[base_lo] = (
-                        0.5 * (bb[0] + bb[1]),
-                        0.5 * (bb[2] + bb[3]),
-                        0.5 * (bb[4] + bb[5]),
-                    )
+        if base_lo in gate_names:
+            if gp and base_lo not in gate_entries:
+                gate_entries[base_lo] = (key_lo, gp)
             continue
 
         coll = bool(re.search(r"CollTarget\s*=\s*True", flags_str, re.I))
@@ -347,34 +342,72 @@ def load_ams1_track_geometry(scn_path, ams1_root):
         if key_lo in seen_gmts or not gp:
             continue
         seen_gmts.add(key_lo)
+        mesh_entries.append((key_lo, gmt_name, gp, hat))
 
-        res = gmt_rf1.gmt_triangles_xyz(gp)
-        if res is None:
-            continue
-        pos_arr, tri_arr = res
-        if len(tri_arr) == 0:
-            continue
+    needed_paths = {}
+    for _base_lo, (key_lo, gp) in gate_entries.items():
+        needed_paths[key_lo] = gp
+    for key_lo, _gmt_name, gp, _hat in mesh_entries:
+        needed_paths[key_lo] = gp
 
-        v0 = pos_arr[tri_arr[:, 0]]
-        v1 = pos_arr[tri_arr[:, 1]]
-        v2 = pos_arr[tri_arr[:, 2]]
-        flat9 = np.empty((len(tri_arr), 9), dtype=np.float64)
-        flat9[:, 0] = v0[:, 0]
-        flat9[:, 1] = v0[:, 2]
-        flat9[:, 2] = v1[:, 0]
-        flat9[:, 3] = v1[:, 2]
-        flat9[:, 4] = v2[:, 0]
-        flat9[:, 5] = v2[:, 2]
-        flat9[:, 6] = v0[:, 1]
-        flat9[:, 7] = v1[:, 1]
-        flat9[:, 8] = v2[:, 1]
-        raw_bytes = flat9.tobytes()
+    encrypted_keys = [k for k, gp in needed_paths.items() if ams_crypt.is_encrypted(gp)]
 
-        solid_tris.data.extend(raw_bytes)
-        solid_mesh_cnt += 1
-        if hat and _is_paved_surface(gmt_name, _gmt_first_material_name(gp)):
-            road_tris.data.extend(raw_bytes)
-            road_mesh_cnt += 1
+    road_tris = _TriBuffer()
+    solid_tris = _TriBuffer()
+    gates = {}
+    road_mesh_cnt = 0
+    solid_mesh_cnt = 0
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        resolved_paths = dict(needed_paths)
+        if encrypted_keys:
+            to_decrypt = []
+            for idx, key_lo in enumerate(encrypted_keys):
+                src = needed_paths[key_lo]
+                dst = os.path.join(tmp_dir, "%05d_%s" % (idx, os.path.basename(src)))
+                shutil.copy2(src, dst)
+                resolved_paths[key_lo] = dst
+                to_decrypt.append(dst)
+            ams_crypt.decrypt_files(to_decrypt, root=tmp_dir)
+
+        for base_lo, (key_lo, _gp) in gate_entries.items():
+            bb = gmt_rf1.gmt_bbox_xyz(resolved_paths[key_lo])
+            if bb:
+                gates[base_lo] = (
+                    0.5 * (bb[0] + bb[1]),
+                    0.5 * (bb[2] + bb[3]),
+                    0.5 * (bb[4] + bb[5]),
+                )
+
+        for key_lo, gmt_name, _gp, hat in mesh_entries:
+            gp_read = resolved_paths[key_lo]
+            res = gmt_rf1.gmt_triangles_xyz(gp_read)
+            if res is None:
+                continue
+            pos_arr, tri_arr = res
+            if len(tri_arr) == 0:
+                continue
+
+            v0 = pos_arr[tri_arr[:, 0]]
+            v1 = pos_arr[tri_arr[:, 1]]
+            v2 = pos_arr[tri_arr[:, 2]]
+            flat9 = np.empty((len(tri_arr), 9), dtype=np.float64)
+            flat9[:, 0] = v0[:, 0]
+            flat9[:, 1] = v0[:, 2]
+            flat9[:, 2] = v1[:, 0]
+            flat9[:, 3] = v1[:, 2]
+            flat9[:, 4] = v2[:, 0]
+            flat9[:, 5] = v2[:, 2]
+            flat9[:, 6] = v0[:, 1]
+            flat9[:, 7] = v1[:, 1]
+            flat9[:, 8] = v2[:, 1]
+            raw_bytes = flat9.tobytes()
+
+            solid_tris.data.extend(raw_bytes)
+            solid_mesh_cnt += 1
+            if hat and _is_paved_surface(gmt_name, _gmt_first_material_name(gp_read)):
+                road_tris.data.extend(raw_bytes)
+                road_mesh_cnt += 1
 
     if len(road_tris.data) == 0 and len(solid_tris.data) > 0:
         road_tris.data.extend(solid_tris.data)
@@ -397,13 +430,17 @@ def _detect_laps_for_slot(pts_list, xfinish_pos=None):
     xyz = arr[:, 1:4]
     dt = np.diff(ts)
     ds = np.linalg.norm(np.diff(xyz, axis=0), axis=1)
-    v = ds / np.maximum(np.abs(dt), 1e-6)
+    v_move = ds / np.maximum(np.abs(dt), 0.01)
+    v_break = ds / np.maximum(np.abs(dt), 0.05)
 
-    moving = np.where(v > 2.0)[0]
+    moving = np.where((ds > 0.02) & (v_move > 2.0))[0]
     if not len(moving):
         return [], None
     start_i = int(moving[0])
-    breaks = np.where((v[start_i:] > 150.0) | (dt[start_i:] < -0.5))[0]
+    breaks = np.where(
+        ((ds[start_i:] > 20.0) & (v_break[start_i:] > 150.0))
+        | (dt[start_i:] < -0.5)
+    )[0]
     end_i = start_i + int(breaks[0]) if len(breaks) else len(xyz) - 1
 
     xyz = xyz[start_i:end_i + 1]

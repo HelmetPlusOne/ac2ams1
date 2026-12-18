@@ -6,14 +6,17 @@ import os
 import struct
 import sys
 import tempfile
+import types
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 import ac2ams1
+import ams_crypt
 import gmt_rf1
 import make_aiw
 import vcr_aiw
@@ -281,6 +284,102 @@ class Ams1AiwAndVcrTests(unittest.TestCase):
                 rc2 = ac2ams1.main([bad_vcr])
             self.assertNotEqual(rc2, 0)
             self.assertIn("nonexistent_ams1_xyz.SCN", err2.getvalue())
+
+    def test_vcr_aiw_decrypts_ams1_gmts_and_ignores_subms_timestamp_jitter(self):
+        # 1. Sub-millisecond timestamp jitter with small spatial step must not
+        #    trigger a false teleport break; real spatial teleports still break.
+        pts = []
+        t = 0.0
+        n_lap = 180
+        for k in range(n_lap * 2 + 10):
+            ang = 2.0 * math.pi * (k / float(n_lap))
+            pts.append((t, 80.0 * math.cos(ang), 0.31, 80.0 * math.sin(ang)))
+            # Inject sub-millisecond dt jitter every 10th frame (~0.0002s)
+            t += 0.0002 if (k % 10 == 5) else 0.1
+        laps, active = vcr_aiw._detect_laps_for_slot(pts, xfinish_pos=(80.0, 0.0, 0.0))
+        self.assertEqual(len(laps), 2)
+        self.assertIsNotNone(active)
+
+        # Genuine teleport (>20m in 0.02s) still ends the trajectory before lap 2
+        pts_tele = list(pts[:n_lap + 5])
+        t_last = pts_tele[-1][0]
+        pts_tele.append((t_last + 0.02, -80.0, 0.31, 0.0))
+        pts_tele.extend(pts[n_lap + 6:])
+        laps_tele, _ = vcr_aiw._detect_laps_for_slot(pts_tele, xfinish_pos=(80.0, 0.0, 0.0))
+        self.assertEqual(len(laps_tele), 1)
+
+        # 2. Encrypted AMS1 GMTs are decrypted into a temporary directory without
+        #    modifying the installed track files on disk.
+        def _fake_decrypt_file(src, dst):
+            with open(src, "rb") as f:
+                raw = f.read()
+            self.assertEqual(
+                struct.unpack("<Q", raw[:8])[0] ^ struct.unpack("<Q", raw[8:16])[0],
+                ams_crypt.AMS_SIGNATURE,
+            )
+            with open(dst, "wb") as f:
+                f.write(raw[16:])
+
+        fake_tools = types.SimpleNamespace(
+            encrypt_file=lambda *_a, **_kw: None,
+            decrypt_file=_fake_decrypt_file,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ams_root = os.path.join(tmp, "Automobilista")
+            track_dir = os.path.join(ams_root, "GameData", "Locations", "enc_oval")
+            gmt_dir = os.path.join(track_dir, "gmt")
+            os.makedirs(gmt_dir, exist_ok=True)
+
+            n_seg = 48
+            verts, vnorms, uvs, tris = [], [], [], []
+            for i in range(n_seg):
+                ang = 2.0 * math.pi * i / n_seg
+                ca, sa = math.cos(ang), math.sin(ang)
+                for r in (74.0, 86.0):
+                    verts.append((r * ca, 0.0, r * sa))
+                    vnorms.append((0.0, 1.0, 0.0))
+                    uvs.append((0.0, 0.0))
+            for i in range(n_seg):
+                j = (i + 1) % n_seg
+                a0, a1, b0, b1 = 2 * i, 2 * i + 1, 2 * j, 2 * j + 1
+                tris.append((a0, b0, b1))
+                tris.append((a0, b1, a1))
+
+            hdr = struct.pack("<QQ", ams_crypt.AMS_SIGNATURE ^ ams_crypt.AMS_KEY, ams_crypt.AMS_KEY)
+            road_gmt = os.path.join(gmt_dir, "01ROAD.gmt")
+            xfin_gmt = os.path.join(gmt_dir, "xfinish.gmt")
+            road_raw = hdr + gmt_rf1.make_mesh_rf1_gmt("01ROAD", verts, vnorms, uvs, tris, texture="_invisible.dds")
+            xfin_raw = hdr + gmt_rf1.make_quad_rf1_gmt(
+                "xfinish",
+                [(74.0, 0.0, 0.0), (86.0, 0.0, 0.0), (86.0, 4.0, 0.0), (74.0, 4.0, 0.0)],
+            )
+            with open(road_gmt, "wb") as f:
+                f.write(road_raw)
+            with open(xfin_gmt, "wb") as f:
+                f.write(xfin_raw)
+            scn_path = os.path.join(track_dir, "enc_oval.SCN")
+            with open(scn_path, "w", encoding="ascii") as f:
+                f.write(
+                    "CUBEASF\n"
+                    "SearchPath=GameData\\Locations\\enc_oval\\gmt\n"
+                    "Instance=01ROAD { MeshFile=01ROAD.gmt CollTarget=True HATTarget=True }\n"
+                    "Instance=xfinish { MeshFile=xfinish.gmt CollTarget=False HATTarget=False }\n"
+                )
+
+            with mock.patch.object(ams_crypt, "_library", return_value=fake_tools):
+                road_tris, solid_tris, gates, road_cnt, solid_cnt = vcr_aiw.load_ams1_track_geometry(
+                    scn_path, ams_root
+                )
+            self.assertEqual(road_cnt, 1)
+            self.assertEqual(solid_cnt, 1)
+            self.assertGreater(len(road_tris.data), 0)
+            self.assertGreater(len(solid_tris.data), 0)
+            self.assertIn("xfinish", gates)
+            self.assertAlmostEqual(gates["xfinish"][0], 80.0, places=3)
+            # Original installed GMTs remain encrypted and unmodified.
+            self.assertTrue(ams_crypt.is_encrypted(road_gmt))
+            self.assertTrue(ams_crypt.is_encrypted(xfin_gmt))
 
 
 if __name__ == "__main__":

@@ -8,6 +8,10 @@ Converted tracks are automatically installed into the `out\` folder next to `ac2
 
 ## Changelog
 
+### TBD
+
+- **Fixed AMS1 `.Vcr` replay → `.AIW` generation on encrypted tracks and 60 Hz replays**: Added temporary-copy GMT decryption (`ams_crypt.decrypt_files`) in `vcr_aiw.load_ams1_track_geometry` so AMS1-encrypted track and timing-gate `.GMT` files (e.g. converted tracks like `rt_misano`) load cleanly without modifying the installed track, and hardened `_detect_laps_for_slot` against sub-millisecond replay frame timestamp jitter so tiny frame intervals no longer trigger false teleport breaks.
+
 ### 14 Dec 2026
 
 - **Configurable AIW talent speed range (`track_ai_range`)**: Added `[track] track_ai_range` (`0.0`–`0.95`, default `0.1` matching Reiza's built-in tracks, raised from the previous hardcoded `0.05`; CLI `--track-ai-range` on `build_track.py` and `--ai-range` on `make_aiw.py` / `vcr_aiw.py`) to control the generated `.AIW` `AIRange` parameter, allowing `.rcd` talent `Speed` adjustments (e.g. setting `track_ai_range=0.5`–`0.55`) to scale AI pace down to half speed or slower purely via talent files.

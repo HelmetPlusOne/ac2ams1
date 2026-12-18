@@ -76,6 +76,15 @@ def crypt_info(path):
     return value ^ key, key
 
 
+def is_encrypted(path):
+    """Return True when ``path`` carries the AMS1/GSC encryption signature."""
+    try:
+        signature, _key = crypt_info(path)
+    except OSError:
+        return False
+    return signature == AMS_SIGNATURE
+
+
 def _run_encryptor(executable, batch, cwd=None):
     command = [executable, "-e", "-k", str(AMS_KEY), "-s",
                hex(AMS_SIGNATURE)] + batch
@@ -83,6 +92,14 @@ def _run_encryptor(executable, batch, cwd=None):
     if result.returncode:
         output = (result.stdout or "") + (result.stderr or "")
         raise RuntimeError("rfactorcrypt failed:\n%s" % output[-2000:])
+
+
+def _run_decryptor(executable, batch, cwd=None):
+    command = [executable, "-d"] + batch
+    result = subprocess.run(command, cwd=cwd, capture_output=True, text=True)
+    if result.returncode:
+        output = (result.stdout or "") + (result.stderr or "")
+        raise RuntimeError("rfactorcrypt decrypt failed:\n%s" % output[-2000:])
 
 
 def _encrypt_with_executable(files, executable, root=None):
@@ -102,6 +119,43 @@ def _encrypt_with_executable(files, executable, root=None):
         length += extra
     if batch:
         _run_encryptor(exe, batch, cwd=cwd)
+
+
+def _decrypt_with_executable(files, executable, root=None):
+    exe = os.path.abspath(executable) if (os.path.sep in executable or "/" in executable) else executable
+    prefix = [exe, "-d"]
+    cwd = os.path.abspath(root) if root else None
+    batch = []
+    length = sum(len(arg) + 1 for arg in prefix)
+    for path in files:
+        arg = os.path.relpath(path, cwd) if cwd else path
+        extra = len(arg) + 1
+        if batch and length + extra > MAX_COMMAND_CHARS:
+            _run_decryptor(exe, batch, cwd=cwd)
+            batch = []
+            length = sum(len(arg) + 1 for arg in prefix)
+        batch.append(arg)
+        length += extra
+    if batch:
+        _run_decryptor(exe, batch, cwd=cwd)
+
+
+def decrypt_files(files, root=None):
+    """Decrypt AMS1/gMotor encrypted files in-place using rfactortools or rfactorcrypt."""
+    if not files:
+        return 0
+    tools = _library()
+    if tools is not None and callable(getattr(tools, "decrypt_file", None)):
+        for path in files:
+            tools.decrypt_file(path, path)
+        return len(files)
+    executable = _encryptor()
+    if executable is None:
+        raise RuntimeError(
+            "AMS1 decryption requires rfactortools or its rfactorcrypt executable"
+        )
+    _decrypt_with_executable(files, executable, root=root)
+    return len(files)
 
 
 def prepare_gmts_for_ams1(root, mesh_coarsening=0.0, collidable_gmts=None,
