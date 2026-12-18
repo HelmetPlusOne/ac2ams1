@@ -49,6 +49,7 @@ class TrackSliceTests(unittest.TestCase):
                     self.assertFalse(lows[j].startswith(lows[i]))
         for s in slices:
             self.assertLessEqual(len(s["display_name"]), 31)
+            self.assertTrue(s["display_name"][0].isupper())
 
         # Zero-padded layout IDs and non-prefix <=31-char display names for >=10 parts
         ids12 = track_slice.assign_slice_layout_ids("LongRoad", 12)

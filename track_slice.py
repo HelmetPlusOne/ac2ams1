@@ -296,8 +296,14 @@ def assign_slice_layout_ids(track_name, count):
 
 
 def assign_slice_display_names(track_name, count):
-    """Assign unique, <= 31-char AMS1 TrackName/EventName/GrandPrixName strings."""
-    base = (track_name or "Track").strip() or "Track"
+    """Assign unique, <= 31-char AMS1 TrackName/EventName/GrandPrixName strings.
+
+    Capitalizes a leading lowercase letter so AMS1's track-selection tree sorter
+    keeps all parts grouped and ordered properly under the single VenueName entry.
+    """
+    base = (track_name or "Track").strip().lstrip("_") or "Track"
+    if "a" <= base[0] <= "z":
+        base = base[0].upper() + base[1:]
     width = len(str(count)) if count >= 10 else 1
     names = []
     for i in range(count):

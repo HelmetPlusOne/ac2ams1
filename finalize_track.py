@@ -70,13 +70,13 @@ Light=FDirect01
 
 GDB = """{layout}
 {{
-  Filter Properties = * StockV8
+  Filter Properties = StockV8 *
   Attrition = 30
   Max Vehicles = 32
   TrackName = {display_name}
   EventName = {display_name}
   GrandPrixName = {display_name}
-  VenueName = {venue}
+  VenueName = {venue_label}
   Location = converted from Assetto Corsa
   Length = {km:.3f} KM / {mi:.2f} Miles
   TrackType = Permanent Road Course
@@ -372,6 +372,19 @@ def instance_identifier(name, used=None):
             counter += 1
         used.add(cand.casefold())
     return cand
+
+
+def ams1_menu_label(name):
+    """Ensure AMS1 GDB menu strings do not start with a lowercase letter or underscore.
+
+    AMS1's track-selection tree comparator breaks on lowercase initial letters
+    (ASCII 'a'..'z' > 'Z'), sorting all lowercase-initial tracks unsorted at the
+    bottom of the list and splitting multi-layout tracks into multiple entries.
+    """
+    text = (name or "").strip().lstrip("_") or "Track"
+    if "a" <= text[0] <= "z":
+        text = text[0].upper() + text[1:]
+    return text
 
 
 def layout_identifier(venue):
@@ -2688,7 +2701,8 @@ def main():
     venue = os.path.basename(out_dir)
     venue_dir = args.venue_dir or venue_dir_name(venue)
     layout = args.layout_id or layout_identifier(venue)
-    display_name = args.venue_name or venue
+    venue_label = ams1_menu_label(venue)
+    display_name = ams1_menu_label(args.venue_name or venue)
     gmt_subdir = args.gmt_subdir or "gmt"
     gmt_dir = os.path.abspath(args.gmt_dir) if args.gmt_dir else os.path.join(out_dir, "gmt")
     with open(os.path.join(gmt_dir, "exported.json")) as f:
@@ -2957,7 +2971,7 @@ def main():
         lines.extend(ef_blocks)
     write(os.path.join(lay_dir, layout + ".scn"), "\n".join(lines))
     write(os.path.join(lay_dir, layout + ".gdb"),
-          GDB.format(venue=venue, display_name=display_name, venue_dir=venue_dir,
+          GDB.format(venue_label=venue_label, display_name=display_name, venue_dir=venue_dir,
                      layout=layout, km=lap_km, mi=lap_km * 0.621371,
                      hour=args.track_time,
                      race_laps=1 if is_open_stage else 10,

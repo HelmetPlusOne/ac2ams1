@@ -601,7 +601,10 @@ class AmsFinalizeTests(unittest.TestCase):
             with open(os.path.join(layout, layout_id + ".gdb"), encoding="utf-8") as f:
                 database = f.read()
             self.assertTrue(database.startswith(layout_id + "\n"))
-            self.assertIn("GrandPrixName = %s" % venue, database)
+            self.assertIn("Filter Properties = StockV8 *", database)
+            self.assertIn("GrandPrixName = %s" % finalize_track.ams1_menu_label(venue), database)
+            self.assertIn("VenueName = %s" % finalize_track.ams1_menu_label(venue), database)
+            self.assertTrue(finalize_track.ams1_menu_label(venue)[0].isupper())
             self.assertIn("SettingsFolder = %s" % venue_dir, database)
             self.assertIn("TerrainDataFile = ..\\%s.tdf" % venue_dir, database)
 
