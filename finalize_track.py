@@ -44,7 +44,7 @@ View=mainview
   Color=(145, 185, 230)
   Size=(1.00, 1.00) Center=(0.5, 0.5)
   FOV=(77.75, 31.25)
-  ClipPlanes=(0.05, 5000.00)
+  ClipPlanes=(0.50, 1000000.00)
   View=rearview
   {{
     Clear=True
@@ -1731,7 +1731,7 @@ def stage_skybox(stage_dir, locations, venue, skip_existing=False):
     skybox_path = os.path.join(stage_dir, "skyboxi.gmt")
     if not (skip_existing and os.path.isfile(skybox_path)):
         with open(skybox_path, "wb") as f:
-            f.write(gmt_rf1.make_minimal_rf1_gmt("skyboxi", "_invisible.dds"))
+            f.write(gmt_rf1.make_skybox_rf1_gmt("skyboxi", "_invisible.dds"))
 
     import steam_paths
 
@@ -1767,7 +1767,7 @@ def stage_skybox(stage_dir, locations, venue, skip_existing=False):
         dst_asset = os.path.join(stage_dir, asset)
         if skip_existing and os.path.isfile(dst_asset):
             sky_meshes.append(
-                "      MeshFile=%s CollTarget=False HATTarget=False ShadowReceiver=False"
+                "      MeshFile=%s CollTarget=False HATTarget=False ShadowReceiver=False LODIn=(0.0) LODOut=(1000000.0)"
                 % asset
             )
             continue
@@ -1775,7 +1775,7 @@ def stage_skybox(stage_dir, locations, venue, skip_existing=False):
         if src:
             shutil.copy2(src, dst_asset)
             sky_meshes.append(
-                "      MeshFile=%s CollTarget=False HATTarget=False ShadowReceiver=False"
+                "      MeshFile=%s CollTarget=False HATTarget=False ShadowReceiver=False LODIn=(0.0) LODOut=(1000000.0)"
                 % asset
             )
 
@@ -1801,6 +1801,172 @@ def stage_skybox(stage_dir, locations, venue, skip_existing=False):
         "  }\n"
         "}\n"
     )
+
+
+RECENTER_MAX_ABS_Y = 400.0
+RECENTER_MAX_CENTER_XZ = 1000.0
+
+_AIW_POS3_RE = re.compile(
+    r"(?<![A-Za-z_])(wp_pos|PitPos|Pos)=\(\s*([-+]?\d+(?:\.\d+)?)\s*,\s*([-+]?\d+(?:\.\d+)?)\s*,\s*([-+]?\d+(?:\.\d+)?)\s*\)"
+)
+_AIW_GARPOS_RE = re.compile(
+    r"(?<![A-Za-z_])GarPos=\(\s*(\d+)\s*,\s*([-+]?\d+(?:\.\d+)?)\s*,\s*([-+]?\d+(?:\.\d+)?)\s*,\s*([-+]?\d+(?:\.\d+)?)\s*\)"
+)
+_CAM_POS3_RE = re.compile(
+    r"(?<![A-Za-z_])(Position|ActivationLocation)=\(\s*([-+]?\d+(?:\.\d+)?)\s*,\s*([-+]?\d+(?:\.\d+)?)\s*,\s*([-+]?\d+(?:\.\d+)?)\s*\)"
+)
+
+
+def compute_origin_recenter_offset(aiw_path=None, gmt_dir=None,
+                                   max_abs_y=RECENTER_MAX_ABS_Y,
+                                   max_center_xz=RECENTER_MAX_CENTER_XZ):
+    """Return ``(dx, dy, dz, stats)`` to recenter a far-off-origin or high-altitude layout.
+
+    AMS1's ``SRPL_SKY3_DOME1.GMT`` is a 1000m-radius sphere centered at
+    ``(0, 0, 0)`` with ``LODOut=10000m``, and gMotor 2.0's 32-bit float world
+    transforms lose precision several kilometres from the origin. Tracks or
+    sliced stages sitting far from ``(0, 0, 0)`` or beyond ``|Y| > 400m``
+    (e.g. mountain passes like Fluela Pass at ``(7639, -1092, -4773)``) are
+    shifted so their waypoint bounding-box center lies at ``(0, 0, 0)``.
+    Returns ``(0.0, 0.0, 0.0, None)`` when no recentering is needed.
+    """
+    xs, ys, zs = [], [], []
+    if aiw_path and os.path.isfile(aiw_path):
+        try:
+            with open(aiw_path, "r", encoding="utf-8", errors="replace") as f:
+                txt = f.read()
+            for m in _AIW_POS3_RE.finditer(txt):
+                xs.append(float(m.group(2)))
+                ys.append(float(m.group(3)))
+                zs.append(float(m.group(4)))
+        except OSError:
+            pass
+    if not xs and gmt_dir and os.path.isdir(gmt_dir):
+        import gmt_rf1
+        for fn in os.listdir(gmt_dir):
+            if not fn.lower().endswith(".gmt"):
+                continue
+            bb = gmt_rf1.gmt_bbox_xyz(os.path.join(gmt_dir, fn))
+            if bb:
+                xs.extend((bb[0], bb[1]))
+                ys.extend((bb[2], bb[3]))
+                zs.extend((bb[4], bb[5]))
+    if not xs:
+        return (0.0, 0.0, 0.0, None)
+
+    xmin, xmax = min(xs), max(xs)
+    ymin, ymax = min(ys), max(ys)
+    zmin, zmax = min(zs), max(zs)
+    cx = 0.5 * (xmin + xmax)
+    cy = 0.5 * (ymin + ymax)
+    cz = 0.5 * (zmin + zmax)
+    orig_max_y = max(abs(ymin), abs(ymax))
+    orig_center_xz = (cx * cx + cz * cz) ** 0.5
+    if orig_max_y <= float(max_abs_y) and orig_center_xz <= float(max_center_xz):
+        return (0.0, 0.0, 0.0, None)
+
+    dx = round(-cx, 3)
+    dy = round(-cy, 3)
+    dz = round(-cz, 3)
+    new_max_y = max(abs(ymin + dy), abs(ymax + dy))
+    return (
+        dx, dy, dz,
+        {
+            "orig_center": (cx, cy, cz),
+            "orig_max_y": orig_max_y,
+            "new_max_y": new_max_y,
+            "orig_center_xz": orig_center_xz,
+        },
+    )
+
+
+def translate_aiw_text(text, dx, dy, dz):
+    """Translate all world-space positions in an AMS1 ``.AIW`` text."""
+    if dx == 0.0 and dy == 0.0 and dz == 0.0:
+        return text
+
+    def _sub_pos3(m):
+        key = m.group(1)
+        x = float(m.group(2)) + dx
+        y = float(m.group(3)) + dy
+        z = float(m.group(4)) + dz
+        fmt = "%.4f" if key == "wp_pos" else "%.3f"
+        return ("%s=(" + fmt + "," + fmt + "," + fmt + ")") % (key, x, y, z)
+
+    def _sub_gar(m):
+        slot = m.group(1)
+        x = float(m.group(2)) + dx
+        y = float(m.group(3)) + dy
+        z = float(m.group(4)) + dz
+        return "GarPos=(%s,%.3f,%.3f,%.3f)" % (slot, x, y, z)
+
+    text = _AIW_POS3_RE.sub(_sub_pos3, text)
+    text = _AIW_GARPOS_RE.sub(_sub_gar, text)
+    return text
+
+
+def translate_cam_text(text, dx, dy, dz):
+    """Translate world positions in an AMS1 ``.cam`` text.
+
+    AMS1/rF1 ``.cam`` files store world ``(x, y, z)`` as ``(x, -y, -z)``
+    (see ``make_cam.to_cam_space``), so a world translation ``(dx, dy, dz)``
+    shifts camera ``Position`` and ``ActivationLocation`` by ``(dx, -dy, -dz)``.
+    """
+    if dx == 0.0 and dy == 0.0 and dz == 0.0:
+        return text
+
+    def _sub_cam(m):
+        key = m.group(1)
+        x = float(m.group(2)) + dx
+        y = float(m.group(3)) - dy
+        z = float(m.group(4)) - dz
+        return "%s=(%.6f, %.6f, %.6f)" % (key, x, y, z)
+
+    return _CAM_POS3_RE.sub(_sub_cam, text)
+
+
+def recenter_staged_layout(stage_root, gmt_subdir, layout):
+    """Recenter a staged unencrypted layout near ``(0, 0, 0)`` if far off-origin.
+
+    Only translates GMTs inside ``stage_root/<gmt_subdir>/`` plus
+    ``stage_root/<layout>/<layout>.AIW`` and ``.cam``; shared root skybox GMTs
+    (``skyboxi.gmt``, ``SRPL_SKY3_*.GMT``) remain centered at ``(0, 0, 0)``.
+    """
+    import gmt_rf1
+
+    lay_dir = os.path.join(stage_root, layout)
+    gmts_dir = os.path.join(stage_root, gmt_subdir)
+    aiw_path = os.path.join(lay_dir, layout + ".AIW")
+    cam_path = os.path.join(lay_dir, layout + ".cam")
+    dx, dy, dz, stats = compute_origin_recenter_offset(
+        aiw_path=aiw_path if os.path.isfile(aiw_path) else None,
+        gmt_dir=gmts_dir if os.path.isdir(gmts_dir) else None,
+    )
+    if stats is None:
+        return None
+
+    n_gmts = 0
+    if os.path.isdir(gmts_dir):
+        for fn in os.listdir(gmts_dir):
+            if not fn.lower().endswith(".gmt"):
+                continue
+            fpath = os.path.join(gmts_dir, fn)
+            if gmt_rf1.translate_rf1_gmt_file(fpath, dx, dy, dz):
+                n_gmts += 1
+
+    if os.path.isfile(aiw_path):
+        with open(aiw_path, "r", encoding="utf-8", errors="replace") as f:
+            aiw_txt = f.read()
+        write(aiw_path, translate_aiw_text(aiw_txt, dx, dy, dz))
+
+    if os.path.isfile(cam_path):
+        with open(cam_path, "r", encoding="utf-8", errors="replace") as f:
+            cam_txt = f.read()
+        write(cam_path, translate_cam_text(cam_txt, dx, dy, dz))
+
+    stats["shift"] = (dx, dy, dz)
+    stats["gmts"] = n_gmts
+    return stats
 
 
 def _pit_gate_corners(pos, perp, half_width=8.0, height=8.0,
@@ -3133,6 +3299,13 @@ def main():
                      bs["sun_azim_deg"], bs["casters"], bs["verts_shadowed"],
                      bs["verts_total"], bs["receivers"], bs["subdivided_gmts"],
                      bs["alpha_textures"]))
+        rc = recenter_staged_layout(stage_root, gmt_subdir, layout)
+        if rc is not None:
+            sx_, sy_, sz_ = rc["shift"]
+            print("  recenter    shifted (%+.1f, %+.1f, %+.1f)m across %d GMTs + AIW/CAM "
+                  "(max|Y| %.0fm->%.0fm, centerXZ %.0fm->0m)"
+                  % (sx_, sy_, sz_, rc["gmts"], rc["orig_max_y"],
+                     rc["new_max_y"], rc["orig_center_xz"]))
         if args.track_brightness != 0.0 and not args.defer_brighten:
             bright_tex = brighten_staged_diffuse_textures(stage_root, args.track_brightness)
             verb = "lifted" if args.track_brightness > 0.0 else "darkened"

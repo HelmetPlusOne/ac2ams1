@@ -1064,6 +1064,118 @@ def make_minimal_rf1_gmt(name="skyboxi", texture="_invisible.dds"):
     )
 
 
+def make_skybox_rf1_gmt(name="skyboxi", texture="_invisible.dds",
+                        half_extent=1000.0, lod_out=100000.0):
+    """Build a centered large-bounds AMS1/rF1 skyboxi helper GMT.
+
+    Stock AMS1 tracks give ``skyboxi.gmt`` a symmetric bounding volume around
+    the origin matching the sky dome (radius ~1000m, LODOut >= 10000m). A tiny
+    off-center 1m quad at ``(0..1, 0, 0..1)`` sits right on the camera frustum
+    edge for certain headings and LOD-culls beyond 2000m.
+    """
+    h = float(half_extent)
+    verts = (
+        (-h, -h, -h), (h, -h, -h), (h, h, -h), (-h, h, -h),
+        (-h, -h, h), (h, -h, h), (h, h, h), (-h, h, h),
+    )
+    vnorms = (
+        (0.0, 1.0, 0.0), (0.0, 1.0, 0.0), (0.0, 1.0, 0.0), (0.0, 1.0, 0.0),
+        (0.0, -1.0, 0.0), (0.0, -1.0, 0.0), (0.0, -1.0, 0.0), (0.0, -1.0, 0.0),
+    )
+    uvs = (
+        (0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0),
+        (0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0),
+    )
+    tris = ((0, 1, 2), (0, 2, 3), (4, 6, 5), (4, 7, 6))
+    return make_mesh_rf1_gmt(
+        name, verts, vnorms, uvs, tris,
+        texture=texture, mat_name=name, include_faces=True,
+        diffuse=(1.0, 1.0, 1.0, 1.0), ambient=(1.0, 1.0, 1.0, 1.0),
+        lod_out=float(lod_out),
+    )
+
+
+def translate_rf1_gmt_bytes(data, dx, dy, dz):
+    """Translate all world-space positions in an unencrypted rF1 GMT v2.20 binary.
+
+    Updates the 8 header bounding-box corners (0x00C..0x06C), origin (0x0CC),
+    pivot (0x0D8), FaceData centroids (+16..+28 per 32-byte face), and every
+    mesh's TVertex positions (+0..+12 per 32-byte vertex). Normals, UVs,
+    tangents, vertex colors, radii, and flags are translation-invariant.
+    Returns ``None`` when ``data`` is not an unencrypted rF1 GMT v2.20 binary.
+    """
+    if not is_rf1_gmt(data):
+        return None
+    dx, dy, dz = float(dx), float(dy), float(dz)
+    if dx == 0.0 and dy == 0.0 and dz == 0.0:
+        return data
+    out = bytearray(data)
+    corners = list(struct.unpack_from("<24f", out, 0x00C))
+    for i in range(0, 24, 3):
+        corners[i] += dx
+        corners[i + 1] += dy
+        corners[i + 2] += dz
+    struct.pack_into("<24f", out, 0x00C, *corners)
+    for off in (0x0CC, 0x0D8):
+        ox, oy, oz = struct.unpack_from("<3f", out, off)
+        struct.pack_into("<3f", out, off, ox + dx, oy + dy, oz + dz)
+    nmesh, moff_rel, nface, foff_rel = struct.unpack_from("<4I", out, 0x174)
+    if nface and foff_rel:
+        foff = foff_rel + 4
+        fend = foff + nface * FACE_SIZE
+        if fend <= len(out):
+            if _np is not None:
+                arr = _np.frombuffer(
+                    out, dtype="<f4", count=nface * 8, offset=foff
+                ).reshape(nface, 8)
+                arr[:, 4] += dx
+                arr[:, 5] += dy
+                arr[:, 6] += dz
+            else:
+                for fi in range(nface):
+                    o = foff + fi * FACE_SIZE + 16
+                    cx, cy, cz = struct.unpack_from("<3f", out, o)
+                    struct.pack_into("<3f", out, o, cx + dx, cy + dy, cz + dz)
+    if nmesh and moff_rel:
+        moff = moff_rel + 4
+        for mi in range(nmesh):
+            mbase = moff + mi * RF1_MESH_SIZE
+            if mbase + 28 > len(out):
+                break
+            voff_rel = struct.unpack_from("<I", out, mbase + 4)[0]
+            vcount = struct.unpack_from("<I", out, mbase + 24)[0]
+            if not vcount or not voff_rel:
+                continue
+            voff = voff_rel + 4
+            vend = voff + vcount * RF1_VERTEX_SIZE
+            if vend <= len(out):
+                if _np is not None:
+                    varr = _np.frombuffer(
+                        out, dtype="<f4", count=vcount * 8, offset=voff
+                    ).reshape(vcount, 8)
+                    varr[:, 0] += dx
+                    varr[:, 1] += dy
+                    varr[:, 2] += dz
+                else:
+                    for vi in range(vcount):
+                        o = voff + vi * RF1_VERTEX_SIZE
+                        vx, vy, vz = struct.unpack_from("<3f", out, o)
+                        struct.pack_into("<3f", out, o, vx + dx, vy + dy, vz + dz)
+    return bytes(out)
+
+
+def translate_rf1_gmt_file(path, dx, dy, dz):
+    """Translate an unencrypted rF1 GMT v2.20 file in place. Returns True if modified."""
+    with open(path, "rb") as f:
+        raw = f.read()
+    shifted = translate_rf1_gmt_bytes(raw, dx, dy, dz)
+    if shifted is None or shifted is raw:
+        return False
+    with open(path, "wb") as f:
+        f.write(shifted)
+    return True
+
+
 def make_mesh_rf1_gmt(name, verts, vnorms, uvs, tris,
                       texture="_invisible.dds", mat_name=None,
                       include_faces=True,

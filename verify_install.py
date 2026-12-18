@@ -592,7 +592,20 @@ def main():
                     with open(eb_path, encoding="utf-8") as ebf:
                         eb_data = json.load(ebf)
                     if eb_data.get("finish_pos"):
-                        xfinish_pos = tuple(float(v) for v in eb_data["finish_pos"])
+                        fx, fy, fz = (float(v) for v in eb_data["finish_pos"])
+                        # Adjust finish_pos when finalize_track recentered the
+                        # installed layout relative to the work-dir AIW.
+                        work_aiw = os.path.join(out_dir, os.path.basename(out_dir.rstrip("\\/")) + ".AIW")
+                        if os.path.isfile(work_aiw) and os.path.abspath(work_aiw) != os.path.abspath(aiw_path):
+                            wtxt = open(work_aiw, encoding="utf-8", errors="replace").read()
+                            wm = re.search(r"wp_pos=\(([-\d.]+),([-\d.]+),([-\d.]+)\)", wtxt)
+                            if wm:
+                                wx0, wy0, wz0 = (float(v) for v in wm.groups())
+                                ix0, iy0, iz0 = main_wps[0][0]
+                                fx += ix0 - wx0
+                                fy += iy0 - wy0
+                                fz += iz0 - wz0
+                        xfinish_pos = (fx, fy, fz)
                 except Exception:
                     pass
             expected_gates = (
@@ -601,26 +614,36 @@ def main():
                 ("xsector2", sec_pos.get(2, main_wps[(2 * len(main_wps)) // 3][0])),
             )
             bad_gates = []
-            for gname, (wx, wy, wz) in expected_gates:
-                gpath = os.path.join(source_gmt_dir, gname + ".gmt")
-                if not os.path.isfile(gpath):
-                    continue
-                # Read 3D bbox from rF2 v2.52 header (0x0C8..0x0E0)
-                with open(gpath, "rb") as fh:
-                    raw = fh.read(0x1E4)
-                if len(raw) >= 0x1CC and raw[0x1BC:0x1CC] == bytes.fromhex("c8cfd2d8ced8e6c3d6ded8bebbabc190"):
-                    bmin = struct.unpack_from("<3f", raw, 0x0C8)
-                    bmax = struct.unpack_from("<3f", raw, 0x0D4)
-                    x0, x1 = min(bmin[0], bmax[0]), max(bmin[0], bmax[0])
-                    y0, y1 = min(bmin[1], bmax[1]), max(bmin[1], bmax[1])
-                    z0, z1 = min(bmin[2], bmax[2]), max(bmin[2], bmax[2])
-                    dx = max(0.0, x0 - wx, wx - x1)
-                    dz = max(0.0, z0 - wz, wz - z1)
-                    dist_xz = (dx * dx + dz * dz) ** 0.5
-                    if (y1 - y0) < 4.0:
-                        bad_gates.append("%s flat (dy=%.2fm)" % (gname, y1 - y0))
-                    elif dist_xz > 15.0:
-                        bad_gates.append("%s off-track (%.1fm from AIW wp)" % (gname, dist_xz))
+            import shutil as _shutil
+            import tempfile as _tempfile
+            import ams_crypt as _ams_crypt
+            import gmt_rf1 as _gmt_rf1
+
+            with _tempfile.TemporaryDirectory() as _td:
+                for gname, (wx, wy, wz) in expected_gates:
+                    inst_gpath = os.path.join(gmt_dir, gname + ".gmt")
+                    gpath = inst_gpath if os.path.isfile(inst_gpath) else os.path.join(source_gmt_dir, gname + ".gmt")
+                    if not os.path.isfile(gpath):
+                        continue
+                    read_path = gpath
+                    if _ams_crypt.is_encrypted(gpath):
+                        tmp_g = os.path.join(_td, gname + ".gmt")
+                        _shutil.copy2(gpath, tmp_g)
+                        try:
+                            _ams_crypt.decrypt_files([tmp_g])
+                            read_path = tmp_g
+                        except Exception:
+                            read_path = os.path.join(source_gmt_dir, gname + ".gmt")
+                    bb = _gmt_rf1.gmt_bbox_xyz(read_path)
+                    if bb is not None:
+                        x0, x1, y0, y1, z0, z1 = bb
+                        dx = max(0.0, x0 - wx, wx - x1)
+                        dz = max(0.0, z0 - wz, wz - z1)
+                        dist_xz = (dx * dx + dz * dz) ** 0.5
+                        if (y1 - y0) < 4.0:
+                            bad_gates.append("%s flat (dy=%.2fm)" % (gname, y1 - y0))
+                        elif dist_xz > 15.0:
+                            bad_gates.append("%s off-track (%.1fm from AIW wp)" % (gname, dist_xz))
             if bad_gates:
                 problems.append("timing gates misaligned or flat: %s" % ", ".join(bad_gates))
 

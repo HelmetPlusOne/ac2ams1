@@ -4676,6 +4676,128 @@ class StandaloneCliTests(unittest.TestCase):
                 aiw_txt = af.read()
             self.assertIn("AIRange=(0.5500)", aiw_txt)
 
+    def test_skybox_clip_planes_and_origin_recenter(self):
+        import finalize_track
+        import gmt_rf1
+
+        # Mainview clip planes match stock AMS1 tracks (10x better depth precision
+        # and no 5km far-plane clipping on mountain passes).
+        self.assertIn("ClipPlanes=(0.50, 1000000.00)", finalize_track.SCN_HEADER)
+
+        # Centered large-bounds skyboxi.gmt (never frustum/LOD culled from inside).
+        sky_raw = gmt_rf1.make_skybox_rf1_gmt("skyboxi", "_invisible.dds")
+        self.assertTrue(gmt_rf1.is_rf1_gmt(sky_raw))
+        origin = struct.unpack_from("<3f", sky_raw, 0x0CC)
+        lod_in, lod_out = struct.unpack_from("<2f", sky_raw, 0x0E4)
+        for c in origin:
+            self.assertAlmostEqual(c, 0.0, places=4)
+        self.assertEqual(lod_in, 0.0)
+        self.assertGreaterEqual(lod_out, 50000.0)
+
+        with tempfile.TemporaryDirectory() as td:
+            # stage_skybox writes centered skyboxi.gmt and explicit LODOut on sky dome
+            loc_dir = os.path.join(td, "Locations")
+            donor = os.path.join(loc_dir, "StockTrack")
+            stage = os.path.join(td, "stage")
+            os.makedirs(donor)
+            os.makedirs(stage)
+            for asset in finalize_track.SKY_ASSETS:
+                with open(os.path.join(donor, asset), "wb") as f:
+                    f.write(sky_raw)
+            block = finalize_track.stage_skybox(stage, loc_dir, "my_venue")
+            self.assertIn("SRPL_SKY3_DOME1.GMT", block)
+            self.assertIn("LODIn=(0.0) LODOut=(1000000.0)", block)
+            sb_bb = gmt_rf1.gmt_bbox_xyz(os.path.join(stage, "skyboxi.gmt"))
+            self.assertAlmostEqual(sb_bb[0], -1000.0, places=2)
+            self.assertAlmostEqual(sb_bb[1], 1000.0, places=2)
+            self.assertAlmostEqual(sb_bb[2], -1000.0, places=2)
+            self.assertAlmostEqual(sb_bb[3], 1000.0, places=2)
+
+            # Nearby track stays untouched (no recenter shift)
+            lay_near = "near_lay"
+            os.makedirs(os.path.join(stage, lay_near))
+            os.makedirs(os.path.join(stage, "gmt_near"))
+            with open(os.path.join(stage, lay_near, lay_near + ".AIW"), "w") as f:
+                f.write("[GRID]\nPos=(100.000,10.000,-50.000)\nwp_pos=(100.0000,10.0000,-50.0000)\n")
+            self.assertIsNone(finalize_track.recenter_staged_layout(stage, "gmt_near", lay_near))
+
+            # Far-off-origin / low-elevation layout (like Fluela Part 1) is recentered to (0,0,0)
+            lay_far = "fluela_p1"
+            os.makedirs(os.path.join(stage, lay_far))
+            gmt_far = os.path.join(stage, "gmt_p1")
+            os.makedirs(gmt_far)
+            mesh_raw = gmt_rf1.make_quad_rf1_gmt(
+                "road_piece",
+                (
+                    (7600.0, -1090.0, -4780.0),
+                    (7620.0, -1090.0, -4780.0),
+                    (7620.0, -1090.0, -4760.0),
+                    (7600.0, -1090.0, -4760.0),
+                ),
+            )
+            gmt_path = os.path.join(gmt_far, "road_piece.gmt")
+            with open(gmt_path, "wb") as f:
+                f.write(mesh_raw)
+            aiw_path = os.path.join(stage, lay_far, lay_far + ".AIW")
+            with open(aiw_path, "w") as f:
+                f.write(
+                    "[GRID]\nPos=(7600.000,-1090.000,-4780.000)\n"
+                    "[PITS]\nPitPos=(7620.000,-1090.000,-4760.000)\n"
+                    "GarPos=(0,7620.000,-1090.000,-4760.000)\n"
+                    "wp_pos=(7600.0000,-1090.0000,-4780.0000)\n"
+                    "wp_pos=(7620.0000,-1090.0000,-4760.0000)\n"
+                )
+            cam_path = os.path.join(stage, lay_far, lay_far + ".cam")
+            with open(cam_path, "w") as f:
+                # Camera space is (x, -y, -z)
+                f.write(
+                    "TrackingCam=TRACKING000\n{\n"
+                    "  Position=(7610.000000, 1090.000000, 4770.000000)\n"
+                    "  ActivationLocation=(7610.000000, 1090.000000, 4770.000000)\n}\n"
+                )
+
+            rc = finalize_track.recenter_staged_layout(stage, "gmt_p1", lay_far)
+            self.assertIsNotNone(rc)
+            self.assertEqual(rc["gmts"], 1)
+            self.assertEqual(rc["shift"], (-7610.0, 1090.0, 4770.0))
+
+            # GMT bbox, origin, pivot, vertices, and FaceData centroids all shifted
+            bb = gmt_rf1.gmt_bbox_xyz(gmt_path)
+            self.assertAlmostEqual(bb[0], -10.0, places=3)
+            self.assertAlmostEqual(bb[1], 10.0, places=3)
+            self.assertAlmostEqual(bb[2], 0.0, places=3)
+            self.assertAlmostEqual(bb[4], -10.0, places=3)
+            self.assertAlmostEqual(bb[5], 10.0, places=3)
+            verts, _faces = gmt_rf1.gmt_triangles_xyz(gmt_path)
+            self.assertAlmostEqual(min(v[0] for v in verts), -10.0, places=3)
+            self.assertAlmostEqual(max(v[0] for v in verts), 10.0, places=3)
+            self.assertAlmostEqual(verts[0][1], 0.0, places=3)
+            with open(gmt_path, "rb") as f:
+                shifted_raw = f.read()
+            _nm, _mo, nface, foff_rel = struct.unpack_from("<4I", shifted_raw, 0x174)
+            self.assertGreater(nface, 0)
+            fcx, fcy, fcz = struct.unpack_from("<3f", shifted_raw, foff_rel + 4 + 16)
+            self.assertLess(abs(fcx), 15.0)
+            self.assertAlmostEqual(fcy, 0.0, places=3)
+            self.assertLess(abs(fcz), 15.0)
+
+            # AIW positions shifted
+            aiw_out = open(aiw_path).read()
+            self.assertIn("Pos=(-10.000,0.000,-10.000)", aiw_out)
+            self.assertIn("PitPos=(10.000,0.000,10.000)", aiw_out)
+            self.assertIn("GarPos=(0,10.000,0.000,10.000)", aiw_out)
+            self.assertIn("wp_pos=(-10.0000,0.0000,-10.0000)", aiw_out)
+
+            # CAM positions shifted in (x, -y, -z) space to (0, 0, 0)
+            cam_out = open(cam_path).read()
+            self.assertIn("Position=(0.000000, 0.000000, 0.000000)", cam_out)
+            self.assertIn("ActivationLocation=(0.000000, 0.000000, 0.000000)", cam_out)
+
+            # Shared root skyboxi.gmt was NOT shifted
+            sb_bb2 = gmt_rf1.gmt_bbox_xyz(os.path.join(stage, "skyboxi.gmt"))
+            self.assertAlmostEqual(sb_bb2[0], -1000.0, places=2)
+            self.assertAlmostEqual(sb_bb2[1], 1000.0, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()
