@@ -1250,7 +1250,9 @@ def main():
             # slot name "sTex0" where a filename belongs -- the fault that
             # stops rF2 loading a scene. They have no job in rF2, so they are
             # not exported. Timing strips are generated separately.
-            if not row.get("render", True) and not row.get("physical"):
+            if (not row.get("render", True)
+                    and not row.get("physical")
+                    and not row.get("shadow_only")):
                 continue
             name = sanitize(node.name)
             n, i = name, 1
@@ -1338,7 +1340,7 @@ def main():
                         c_verts, c_uvs, c_faces, c_norms = (
                             mesh_coarsen.coarsen_geometry(
                                 raw_verts, raw_uvs, raw_faces, raw_n, ratio,
-                                preserve_uvs=is_visual,
+                                preserve_uvs=is_visual or bool(row.get("shadow_only")),
                                 preserve_normals=is_visual,
                             )
                         )
@@ -1394,7 +1396,8 @@ def main():
             # fold -- Loft286 went from 4012 triangles to 234747 -- past the
             # 65536 vertices a gmt can hold, so five of them were not
             # exported at all.
-            if row.get("backdrop") and row["rf2_material"] not in alpha_ref:
+            if (row.get("backdrop") and not row.get("shadow_only")
+                    and row["rf2_material"] not in alpha_ref):
                 tex = row["textures"].get("txDiffuse")
                 if tex:
                     base, ext = os.path.splitext(tex)
@@ -1460,6 +1463,8 @@ def main():
                             "radius": part_radius if part_radius > 0.0 else row.get("radius", 0.0),
                             "tris": len(geom[2]),
                         })
+                        if row.get("shadow_only"):
+                            exported[-1]["shadow_only"] = True
                         if shards > 1:
                             # Where this belongs in a single run's list;
                             # build_track sorts the shards back by it.

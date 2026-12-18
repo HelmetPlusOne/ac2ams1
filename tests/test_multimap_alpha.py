@@ -815,6 +815,266 @@ class MultiMapAlphaTests(unittest.TestCase):
                 self.assertEqual(ouv[ci], uvs[oi])
                 self.assertEqual(on[ci], norms[oi])
 
+    def test_invisible_a2c_shadow_only_cutouts_and_shadow_bake(self):
+        import gmt_rf1
+        import shadow_bake
+
+        # 1. Exact uint8 shadow threshold matching AC ksShadowGenAT (alpha/255 >= ksAlphaRef)
+        self.assertEqual(bake_layers.shadow_alpha_ref_for({"props": {"ksAlphaRef": 0.01}}), 3)
+        self.assertEqual(bake_layers.shadow_alpha_ref_for({"props": {"ksAlphaRef": 0.02}}), 6)
+        self.assertEqual(bake_layers.shadow_alpha_ref_for({"props": {"ksAlphaRef": 0.005}}), 2)
+        self.assertEqual(bake_layers.shadow_alpha_ref_for({"props": {"ksAlphaRef": 0.002}}), 1)
+        self.assertEqual(bake_layers.shadow_alpha_ref_for({"props": {"ksAlphaRef": 0.0}}), 1)
+
+        # 2. cutout_ref classifies ultra-low-alpha A2C shadow casters as INVISIBLE,
+        #    while normal cutouts remain CUTOUT_REF.
+        ra_shadow = _rgba(16, 16, rgb=(0.0, 0.0, 0.0), alpha=0.0)
+        ra_shadow[:, 8:, 3] = 3.0 / 255.0
+        nords_shadow = _rgba(16, 16, rgb=(0.0, 0.0, 0.0), alpha=0.0)
+        nords_shadow[:, 8:, 3] = 9.0 / 255.0
+        all_zero = _rgba(16, 16, rgb=(0.0, 0.0, 0.0), alpha=0.0)
+        normal_tree = _rgba(16, 16, rgb=(0.15, 0.25, 0.1), alpha=0.0)
+        normal_tree[:, 8:, 3] = 1.0
+
+        with mock.patch.object(bake_layers, "dds_size", return_value=(16, 16)):
+            with mock.patch.object(bake_layers, "to_rgba", return_value=ra_shadow):
+                self.assertEqual(bake_layers.cutout_ref("tree_shadow.dds", ".", 3),
+                                 bake_layers.INVISIBLE)
+            with mock.patch.object(bake_layers, "to_rgba", return_value=nords_shadow):
+                self.assertEqual(bake_layers.cutout_ref("nords_shadow.dds", ".", 5),
+                                 bake_layers.INVISIBLE)
+            with mock.patch.object(bake_layers, "to_rgba", return_value=all_zero):
+                self.assertEqual(bake_layers.cutout_ref("empty.dds", ".", 128),
+                                 bake_layers.INVISIBLE)
+            with mock.patch.object(bake_layers, "to_rgba", return_value=normal_tree):
+                self.assertEqual(bake_layers.cutout_ref("ratl_trees.dds", ".", 128),
+                                 bake_layers.CUTOUT_REF)
+
+        # 3. bake_layers.main() suppresses rendering, records shadow_only + shadow_alpha_ref,
+        #    and does NOT inflate tree_shadow.dds into cutout_tex or alpha_ref.
+        with tempfile.TemporaryDirectory() as work:
+            tex_dir = os.path.join(work, "textures")
+            os.makedirs(tex_dir)
+            for fn in ("tree_shadow.dds", "empty_at.dds", "ratl_trees.dds"):
+                with open(os.path.join(tex_dir, fn), "wb") as f:
+                    f.write(b"DDS " + b"\x00" * 124)
+            mm = {
+                "track": "test_ra",
+                "texture_files": {
+                    "tree_shadow.dds": "tree_shadow.dds",
+                    "empty_at.dds": "empty_at.dds",
+                    "ratl_trees.dds": "ratl_trees.dds",
+                },
+                "meshes": [
+                    {
+                        "mesh": "TREESHADOWS",
+                        "ac_material": "tree_shadows",
+                        "rf2_material": "tree_shadows",
+                        "shader": "ksPerPixelAT",
+                        "render": True,
+                        "alpha_test": True,
+                        "transparent": False,
+                        "cast_shadows": True,
+                        "decal": False,
+                        "backdrop": True,
+                        "upward": 1.0,
+                        "flatness": 1.0,
+                        "textures": {"txDiffuse": "tree_shadow.dds"},
+                        "props": {"ksAmbient": 0.0, "ksDiffuse": 0.0, "ksAlphaRef": 0.01},
+                    },
+                    {
+                        "mesh": "EMPTY_MARKER",
+                        "ac_material": "empty_at",
+                        "rf2_material": "empty_at",
+                        "shader": "ksPerPixelAT",
+                        "render": True,
+                        "alpha_test": True,
+                        "transparent": False,
+                        "cast_shadows": False,
+                        "decal": False,
+                        "upward": 0.0,
+                        "flatness": 0.0,
+                        "textures": {"txDiffuse": "empty_at.dds"},
+                        "props": {"ksAmbient": 0.0, "ksDiffuse": 0.0, "ksAlphaRef": 0.5},
+                    },
+                    {
+                        "mesh": "STYLEA",
+                        "ac_material": "ratl_trees",
+                        "rf2_material": "ratl_trees",
+                        "shader": "ksTree",
+                        "render": True,
+                        "alpha_test": True,
+                        "transparent": False,
+                        "cast_shadows": True,
+                        "decal": False,
+                        "upward": 0.0,
+                        "flatness": 0.0,
+                        "textures": {"txDiffuse": "ratl_trees.dds"},
+                        "props": {"ksAmbient": 0.16, "ksDiffuse": 0.16, "ksAlphaRef": 0.5},
+                    },
+                ],
+            }
+            mm_path = os.path.join(work, "material_map.json")
+            with open(mm_path, "w", encoding="utf-8") as f:
+                json.dump(mm, f)
+
+            images = {
+                "tree_shadow.dds": ra_shadow,
+                "empty_at.dds": all_zero,
+                "ratl_trees.dds": normal_tree,
+            }
+
+            def fake_to_rgba(path, tmp, w, h):
+                return images[os.path.basename(path)].copy()
+
+            def fake_write_dds(stem, rgb, alpha, out_dir, tmp, texconv, keep_coverage=None):
+                return stem + ".dds"
+
+            with mock.patch.object(bake_layers, "dds_size", return_value=(16, 16)), \
+                    mock.patch.object(bake_layers, "to_rgba", side_effect=fake_to_rgba), \
+                    mock.patch.object(bake_layers, "write_dds", side_effect=fake_write_dds), \
+                    mock.patch.object(sys, "argv", ["bake_layers.py", work, "--jobs", "1"]):
+                bake_layers.main()
+
+            with open(mm_path, "r", encoding="utf-8") as f:
+                out = json.load(f)
+
+            self.assertEqual(out["invisible_cutouts"], ["empty_at", "tree_shadows"])
+            self.assertEqual(out["shadow_alpha_ref"], {"tree_shadows": 3})
+            self.assertNotIn("tree_shadows", out["alpha_ref"])
+            self.assertNotIn("tree_shadows", out["cutout_tex"])
+            self.assertNotIn("tree_shadows", out["no_alpha_test"])
+            self.assertNotIn("tree_shadows", out["gradients"])
+            self.assertEqual(out["alpha_ref"]["ratl_trees"], bake_layers.CUTOUT_REF)
+            by_mesh = {m["mesh"]: m for m in out["meshes"]}
+            self.assertFalse(by_mesh["TREESHADOWS"]["render"])
+            self.assertFalse(by_mesh["TREESHADOWS"]["backdrop"])
+            self.assertTrue(by_mesh["TREESHADOWS"].get("shadow_only"))
+            self.assertFalse(by_mesh["EMPTY_MARKER"]["render"])
+            self.assertFalse(by_mesh["EMPTY_MARKER"].get("shadow_only", False))
+            self.assertTrue(by_mesh["STYLEA"]["render"])
+
+        # 4. shadow_bake casts shadows from horizontal downward-facing shadow_only
+        #    casters using shadow_cutouts (alpha_ref=3) without treating them as receivers.
+        with tempfile.TemporaryDirectory() as stage:
+            gmt_dir = os.path.join(stage, "gmt")
+            maps_dir = os.path.join(stage, "maps")
+            os.makedirs(gmt_dir)
+            os.makedirs(maps_dir)
+
+            # Write uncompressed 32-bit BGRA DDS: left half (u < 0.5) alpha=0, right half (u >= 0.5) alpha=3
+            a_img = np.zeros((16, 16), dtype=np.float32)
+            a_img[:, 8:] = 3.0 / 255.0
+            rgb_img = np.zeros((16, 16, 3), dtype=np.float32)
+            bake_layers.write_uncompressed_dds(
+                os.path.join(maps_dir, "tree_shadow.dds"), rgb_img, a_img
+            )
+
+            # Ground receiver at Y=0: 2 vertices at X=-4 (left/clear) and X=+4 (right/shadowed)
+            g_verts = [
+                (-6.0, 0.0, -6.0), (-2.0, 0.0, -6.0), (-2.0, 0.0, 6.0), (-6.0, 0.0, 6.0),
+                (2.0, 0.0, -6.0), (6.0, 0.0, -6.0), (6.0, 0.0, 6.0), (2.0, 0.0, 6.0),
+            ]
+            g_norms = [(0.0, 1.0, 0.0)] * 8
+            g_uvs = [(0.0, 0.0)] * 8
+            g_tris = [(0, 1, 2), (0, 2, 3), (4, 5, 6), (4, 6, 7)]
+            with open(os.path.join(gmt_dir, "ground.gmt"), "wb") as f:
+                f.write(gmt_rf1.make_mesh_rf1_gmt(
+                    "ground", g_verts, g_norms, g_uvs, g_tris, texture="road.dds"
+                ))
+
+            # Horizontal downward-facing shadow_only canopy plane at Y=10 spanning X=[-10, 10]
+            # with u=0 at X=-10 and u=1 at X=+10 (so X < 0 samples alpha=0, X > 0 samples alpha=3).
+            # Shift slightly toward the sun direction so the shadow falls right on X in [-6, 6], Z in [-6, 6].
+            sun_vec, *_ = shadow_bake.sun_direction(track_time="12:00")
+            ox = float(sun_vec[0] / max(sun_vec[1], 0.1)) * 10.0
+            oz = float(sun_vec[2] / max(sun_vec[1], 0.1)) * 10.0
+            c_verts = [
+                (-10.0 + ox, 10.0, -20.0 + oz),
+                (10.0 + ox, 10.0, -20.0 + oz),
+                (10.0 + ox, 10.0, 20.0 + oz),
+                (-10.0 + ox, 10.0, 20.0 + oz),
+            ]
+            c_norms = [(0.0, -1.0, 0.0)] * 4
+            c_uvs = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+            c_tris = [(0, 2, 1), (0, 3, 2)]  # downward-facing winding
+            with open(os.path.join(gmt_dir, "TREESHADOWS.gmt"), "wb") as f:
+                f.write(gmt_rf1.make_mesh_rf1_gmt(
+                    "TREESHADOWS", c_verts, c_norms, c_uvs, c_tris, texture="tree_shadow.dds"
+                ))
+
+            ground_meta = {
+                "render": True, "cast_shadows": False, "upward": 1.0,
+                "ground_like": True, "track_surface": True, "rf2_material": "road",
+            }
+            caster_meta = {
+                "render": False, "shadow_only": True, "cast_shadows": True,
+                "alpha_test": True, "upward": 1.0, "decal": False, "backdrop": False,
+                "rf2_material": "tree_shadows", "shader": "ksPerPixelAT",
+                "props": {"ksAlphaRef": 0.01},
+            }
+            exported = [
+                {"gmt": "ground.gmt", "render": True, "physical": False, "_meta": ground_meta},
+                {"gmt": "TREESHADOWS.gmt", "render": False, "shadow_only": True,
+                 "physical": False, "_meta": caster_meta},
+            ]
+
+            self.assertTrue(shadow_bake._is_bake_caster(caster_meta, exported[1], "baked", lambda m, r: False))
+            self.assertTrue(shadow_bake._is_bake_caster(
+                dict(caster_meta, backdrop=True), exported[1], "baked", lambda m, r: False
+            ))
+            self.assertFalse(shadow_bake._is_bake_receiver(caster_meta, exported[1], lambda m, r: False))
+            # A regular non-shadow-only upward=1.0 mesh is still skipped as a caster.
+            self.assertFalse(shadow_bake._is_bake_caster(
+                dict(ground_meta, cast_shadows=True), exported[0], "baked", lambda m, r: False
+            ))
+
+            stats = shadow_bake.bake_staged_shadows(
+                stage, exported, mode="baked", track_time="12:00",
+                cutouts={}, shadow_cutouts={"tree_shadows": 3},
+                is_tree_fn=lambda m, r: False, subdivide_max_edge=0.0,
+                maps_dir=maps_dir,
+            )
+            self.assertEqual(stats["casters"], 1)
+            self.assertEqual(stats["receivers"], 1)
+            self.assertEqual(stats["verts_shadowed"], 4)
+
+            parsed = shadow_bake._parse_rf1_gmt(os.path.join(gmt_dir, "ground.gmt"))
+            dcol = parsed["meshes"][0]["dcolor"]
+            # Left quad (under alpha=0 half) remains bright white (255)
+            self.assertTrue(np.all(dcol[:4, :3] == 255))
+            # Right quad (under alpha=3 >= ref 3 half) is darkened
+            self.assertTrue(np.all(dcol[4:, :3] < 200))
+
+            # 5. encrypt_assets tolerates pre_encrypt_hook removing shadow-only GMTs
+            import ams_crypt
+            encrypted_paths = []
+
+            def fake_encrypt_exec(paths, exe, root=None):
+                encrypted_paths.extend(paths)
+                for p in paths:
+                    with open(p, "rb") as rf:
+                        raw = rf.read()
+                    # Write minimal encrypted header recognized by crypt_info
+                    hdr = ams_crypt.struct.pack(
+                        "<QQ", ams_crypt.AMS_SIGNATURE ^ ams_crypt.AMS_KEY, ams_crypt.AMS_KEY
+                    )
+                    with open(p, "wb") as wf:
+                        wf.write(hdr + raw)
+
+            def remove_shadow_only(stage_root):
+                os.remove(os.path.join(stage_root, "gmt", "TREESHADOWS.gmt"))
+
+            with mock.patch.object(ams_crypt, "_library", return_value=None), \
+                    mock.patch.object(ams_crypt, "_encryptor", return_value="rfactorcrypt.exe"), \
+                    mock.patch.object(ams_crypt, "_encrypt_with_executable", side_effect=fake_encrypt_exec):
+                n_enc = ams_crypt.encrypt_assets(
+                    stage, pre_encrypt_hook=remove_shadow_only,
+                )
+            self.assertFalse(os.path.exists(os.path.join(gmt_dir, "TREESHADOWS.gmt")))
+            self.assertEqual(n_enc, 2)  # ground.gmt + tree_shadow.dds
+            self.assertFalse(any(os.path.basename(p) == "TREESHADOWS.gmt" for p in encrypted_paths))
+
 
 if __name__ == "__main__":
     unittest.main()

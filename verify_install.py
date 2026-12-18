@@ -403,10 +403,18 @@ def main():
 
     # 2. the detail levels we decided not to draw are really not drawn
     # Match by MeshFile so shortened Instance= names still verify cleanly.
+    # Omitted instances (e.g. shadow-only bake casters removed from the scene)
+    # are not in drawn_in_scene either and pass cleanly.
     hidden = {
         os.path.splitext(m.group(1))[0]
         for block in re.findall(r"Instance=\S+\s*\{([^}]*)\}", scene)
         if "Render=False" in block or "LODOut=(0.01)" in block
+        for m in re.finditer(r"MeshFile=(\S+)", block)
+    }
+    drawn_in_scene = {
+        os.path.splitext(m.group(1))[0]
+        for block in re.findall(r"Instance=\S+\s*\{([^}]*)\}", scene)
+        if "Render=False" not in block and "LODOut=(0.01)" not in block
         for m in re.finditer(r"MeshFile=(\S+)", block)
     }
     # Only meshes that were exported at all can be drawn; one that is neither
@@ -419,7 +427,7 @@ def main():
         row = row_of(rec)
         if row is not None and (row.get("lod_of") or not row.get("render", True)):
             want_hidden.append(os.path.splitext(rec["gmt"])[0])
-    still_drawn = [n for n in want_hidden if n not in hidden]
+    still_drawn = [n for n in want_hidden if n in drawn_in_scene]
     if still_drawn:
         problems.append("meant to be hidden but still drawn: %d, e.g. %s"
                         % (len(still_drawn), still_drawn[:4]))

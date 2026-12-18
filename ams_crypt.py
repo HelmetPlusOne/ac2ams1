@@ -282,6 +282,10 @@ def encrypt_assets(root, mesh_coarsening=0.0, collidable_gmts=None,
 
     if pre_encrypt_hook is not None:
         pre_encrypt_hook(root)
+        # Hooks may remove temporary shadow-only bake GMTs after baking; drop
+        # removed paths before invoking the encryptor and verification pass.
+        to_encrypt = [p for p in to_encrypt if os.path.isfile(p)]
+        files = [p for p in files if os.path.isfile(p)]
 
     if to_encrypt:
         if tools is None:

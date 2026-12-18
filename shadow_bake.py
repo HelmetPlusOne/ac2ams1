@@ -1041,9 +1041,13 @@ def _is_subdividable_surface(meta, row):
 
 
 def _is_bake_caster(meta, row, mode, is_tree_fn):
-    if meta is None or not row.get("render", True) or row.get("timing"):
+    if meta is None or row.get("timing"):
         return False
-    if not meta.get("render", True) or not meta.get("cast_shadows"):
+    is_shadow_only = bool(meta.get("shadow_only") or row.get("shadow_only"))
+    if not is_shadow_only:
+        if not row.get("render", True) or not meta.get("render", True):
+            return False
+    if not meta.get("cast_shadows"):
         return False
     # In baked mode, overhead bridges and near-track buildings/structures that
     # emit live AMS1 Dynamic ShadowCaster or ShadowObject proxies project
@@ -1051,11 +1055,11 @@ def _is_bake_caster(meta, row, mode, is_tree_fn):
     # skip baking them to prevent double-darkening the tarmac underneath.
     if mode == "baked" and (row.get("shadow") is not None or row.get("shadow_proxy") is not None):
         return False
-    if meta.get("decal") or meta.get("backdrop"):
+    if meta.get("decal") or (meta.get("backdrop") and not is_shadow_only):
         return False
     if meta.get("needs_blend") and not meta.get("alpha_test"):
         return False
-    if float(meta.get("upward", 0.0)) >= 0.9:
+    if not is_shadow_only and float(meta.get("upward", 0.0)) >= 0.9:
         return False
     return True
 
@@ -1098,6 +1102,7 @@ def bake_staged_shadows(stage_dir, exported, mode="baked",
                         latitude=DEFAULT_LATITUDE,
                         north_dir=DEFAULT_NORTH_DIR,
                         cutouts=None,
+                        shadow_cutouts=None,
                         is_tree_fn=None,
                         subdivide_max_edge=SUBDIVIDE_MAX_EDGE,
                         shadow_darkness=SHADOW_DARKNESS,
@@ -1142,6 +1147,7 @@ def bake_staged_shadows(stage_dir, exported, mode="baked",
         return stats
 
     cutouts_map = cutouts or {}
+    shadow_cutouts_map = shadow_cutouts or {}
     u_axis, v_axis, s_axis = _sun_basis(sun_vec)
 
     caster_rows = []
@@ -1372,8 +1378,23 @@ def bake_staged_shadows(stage_dir, exported, mode="baked",
         cgid = gmt_id_map.get(low, -1)
         meta = row.get("_meta") or {}
         is_at = bool(meta.get("alpha_test"))
+        is_shadow_only = bool(meta.get("shadow_only") or row.get("shadow_only"))
         rf2_mat = meta.get("rf2_material") or ""
-        alpha_ref = int(cutouts_map.get(rf2_mat, 128)) if is_at else 0
+        if is_at:
+            if is_shadow_only:
+                if rf2_mat in shadow_cutouts_map:
+                    alpha_ref = int(shadow_cutouts_map[rf2_mat])
+                else:
+                    raw_aref = float((meta.get("props") or {}).get("ksAlphaRef", 0.0) or 0.0)
+                    alpha_ref = (
+                        max(1, min(255, int(math.ceil(raw_aref * 255.0))))
+                        if raw_aref > 0.0
+                        else 1
+                    )
+            else:
+                alpha_ref = int(cutouts_map.get(rf2_mat, 128))
+        else:
+            alpha_ref = 0
 
         for m in parsed["meshes"]:
             pos = m["pos"]
@@ -1433,7 +1454,14 @@ def bake_staged_shadows(stage_dir, exported, mode="baked",
             t_cv0 = np.floor(t_vmin * inv_cell).astype(np.int64)
             t_cv1 = np.floor(t_vmax * inv_cell).astype(np.int64)
 
-            amap = _get_alpha_map(m["diffuse_dds"]) if is_at else None
+            alpha_dds = m["diffuse_dds"]
+            if is_at and is_shadow_only and "multimap" in (meta.get("shader") or "").lower():
+                raw_nm = (meta.get("textures") or {}).get("txNormal")
+                if raw_nm and not raw_nm.lower().startswith("null"):
+                    nm_disk = (meta.get("_files") or {}).get(raw_nm, raw_nm)
+                    if nm_disk.lower() in maps_lookup:
+                        alpha_dds = nm_disk.lower()
+            amap = _get_alpha_map(alpha_dds) if is_at else None
             if amap is not None:
                 uv0_arr = m["uv0"]
                 tu0 = uv0_arr[i0[valid], 0]

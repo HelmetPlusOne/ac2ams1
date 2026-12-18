@@ -24,6 +24,7 @@ Decompression and recompression go through rF2's own copy of texconv.
 """
 import os
 import json
+import math
 import shutil
 import struct
 import argparse
@@ -137,15 +138,24 @@ SCENE_SUN_FLAT = 110.0
 ANCHOR_KD = 0.42
 ANCHOR_KA = 0.35
 GRADIENT = "gradient"   # a soft edge, which no threshold can reproduce
+INVISIBLE = "invisible" # alpha everywhere below AC's A2C floor (e.g. shadow-only canopy discs)
 TRANSPARENT = 0.1       # below a tenth counts as cut away
 SOLID = 0.75            # at or above three quarters counts as drawn
 SOFT = 0.20             # more than this in between and it is a gradient
 
 
+def shadow_alpha_ref_for(mat):
+    """Exact uint8 alpha threshold matching AC's ksShadowGenAT (alpha >= ksAlphaRef)."""
+    raw = float((mat.get("props") or {}).get("ksAlphaRef", 0.0) or 0.0)
+    if raw <= 0.0:
+        return 1
+    return max(1, min(255, int(math.ceil(raw * 255.0))))
+
+
 def cutout_ref(path, tmp, ac_ref):
     """The alpha threshold for a texture, judged from the texture itself.
 
-    Three different things arrive here wearing AC's alpha_tested flag.
+    Four different things arrive here wearing AC's alpha_tested flag.
 
     A hard mask -- a tree atlas, a chain link fence -- is nearly all either
     cut away or solid, and gets rF2's own figure. A gradient like the gravel
@@ -155,7 +165,12 @@ def cutout_ref(path, tmp, ac_ref):
     draw whole, which is what they did in the build that was signed off. An
     alpha channel with nothing transparent in it is not a mask at all --
     wood_planks keeps a gloss figure there, uniformly a fifth -- and loses
-    its test, which is what had the whole fence drawing nowhere at 128.
+    its test, which is what had the whole fence drawing nowhere at 128. And
+    an alpha channel whose values stay everywhere below TRANSPARENT (such as
+    AC's invisible tree-canopy shadow casters with alpha 3..9/255 and
+    ksAlphaRef 0.01..0.02, which cover zero DX11 Alpha-To-Coverage samples in
+    ksPerPixelAT/ksTree while still passing ksShadowGenAT) is invisible in
+    AC's main pass and must never be inflated to 191 or drawn opaque.
 
     Anything we cannot read keeps what it had: not reading a texture is no
     reason to change how it draws.
@@ -171,6 +186,8 @@ def cutout_ref(path, tmp, ac_ref):
     solid = float((alpha >= SOLID).mean())
     if cut < 0.05:
         return None                     # nothing is transparent: draw it whole
+    if solid == 0.0 and float(alpha.max()) < TRANSPARENT:
+        return INVISIBLE                # zero A2C coverage in AC main pass
     if 1.0 - cut - solid > SOFT:
         return GRADIENT                 # a soft edge: no test at all
     return CUTOUT_REF
@@ -1793,6 +1810,27 @@ def main():
                 and float(m.get("upward", 0.0)) < 0.5:
             refs[name] = CUTOUT_REF
         ac_of[name], disk_of[name], alpha_disk_of[name] = ac, disk, adisk
+
+    # AC invisible Alpha-To-Coverage shadow casters (e.g. horizontal canopy discs
+    # with alpha 3..9/255 and ksAlphaRef 0.01..0.02): suppress visual rendering
+    # while preserving them as shadow-only casters for shadow_bake with AC's
+    # exact shadow-pass threshold.
+    invisible_cutouts = sorted(k for k, v in refs.items() if v == INVISIBLE)
+    invisible_set = set(invisible_cutouts)
+    shadow_alpha_refs = {}
+    if invisible_set:
+        for m in data["meshes"]:
+            nm = m["rf2_material"]
+            if nm not in invisible_set:
+                continue
+            was_rendered = bool(m.get("render", True))
+            m["render"] = False
+            m["backdrop"] = False
+            if was_rendered and m.get("cast_shadows") and not m.get("decal"):
+                m["shadow_only"] = True
+                shadow_alpha_refs[nm] = shadow_alpha_ref_for(m)
+    data["invisible_cutouts"] = invisible_cutouts
+    data["shadow_alpha_ref"] = shadow_alpha_refs
     # Only hard masks get a threshold, and only a threshold gets colour keyed.
     # The racing line rubber stays exactly as AC ships it. A copy at twice
     # the opacity, in grey, raised the contrast as measured but read as
@@ -2312,8 +2350,10 @@ def main():
     data["gradients"] = sorted(k for k, v in refs.items() if v == GRADIENT)
     print("alpha tests: %d hard cut-outs at %d, alpha remapped from AC's own "
           "threshold, mips holding coverage; %d gradients drawn whole, %d not "
-          "masks and drawn whole" % (len(data["alpha_ref"]), CUTOUT_REF,
-                                     len(data["gradients"]), len(data["no_alpha_test"])))
+          "masks and drawn whole, %d invisible shadow-only"
+          % (len(data["alpha_ref"]), CUTOUT_REF,
+             len(data["gradients"]), len(data["no_alpha_test"]),
+             len(invisible_cutouts)))
     for k in hard:
         print("   %-18s AC %3d -> 191  %s" % (k[:18], ac_of[k],
                                              data["cutout_tex"].get(k, "(no copy)")))
@@ -2321,6 +2361,10 @@ def main():
         print("   gradient, no test:    %s" % k)
     for k in data["no_alpha_test"]:
         print("   no alpha test:        %s" % k)
+    for k in invisible_cutouts:
+        sref = shadow_alpha_refs.get(k)
+        note = "shadow-only (ref %d)" % sref if sref is not None else "hidden"
+        print("   %-18s %s" % (k[:18], note))
     json.dump(data, open(map_path, "w"), indent=1)
     shutil.rmtree(tmp, ignore_errors=True)
     print("baked %d materials, %d left to rF2 as two stage"

@@ -2879,10 +2879,12 @@ def main():
     mapping = os.path.join(out_dir, "material_map.json")
     mdata = None
     cutouts = {}
+    shadow_cutouts = {}
     if os.path.exists(mapping):
         with open(mapping) as f:
             mdata = json.load(f)
         cutouts = mdata.get("alpha_ref", {})
+        shadow_cutouts = mdata.get("shadow_alpha_ref", {})
         # By id where the export recorded one; by name for meshes exported
         # before ids existed (--skip-geometry over an older build).
         flags = {m["mesh"]: m for m in mdata["meshes"]}
@@ -2892,6 +2894,7 @@ def main():
                    else flags.get(row.get("mesh")))
             if cur is not None:
                 row["render"] = cur.get("render", True)
+                row["shadow_only"] = bool(cur.get("shadow_only", False))
                 # AC's switching distances come from here too, for the same
                 # reason: they decide what the scene says, not what the
                 # geometry stage happened to record an hour earlier.
@@ -3095,6 +3098,8 @@ def main():
             )
             continue
         if not row.get("render", True):
+            if row.get("shadow_only") and not is_phys:
+                continue
             lines.append(
                 "Instance=%s\n{\n"
                 "  Render=False Change=False\n"
@@ -3278,6 +3283,17 @@ def main():
               % (len(far_offroad), FAR_OFFROAD_AIW_DIST))
     empty_offroad = set()
 
+    kept_gmts = {
+        row["gmt"].lower()
+        for row in exported
+        if row.get("render", True) or row.get("physical") or row.get("timing")
+    }
+    shadow_only_gmts = {
+        row["gmt"].lower()
+        for row in exported
+        if row.get("shadow_only") and row["gmt"].lower() not in kept_gmts
+    }
+
     def _pre_encrypt_stage(stage_root):
         if args.track_shadows == "baked":
             raw_maps = os.path.join(out_dir, "textures")
@@ -3288,6 +3304,7 @@ def main():
                 track_time=args.track_time,
                 latitude=steam_paths.DEFAULT_TRACK_LATITUDE,
                 cutouts=cutouts,
+                shadow_cutouts=shadow_cutouts,
                 is_tree_fn=is_tree_or_grass_object,
                 aiw_path=aiw if has_aiw else None,
                 gmt_subdir=gmt_subdir,
@@ -3299,6 +3316,15 @@ def main():
                      bs["sun_azim_deg"], bs["casters"], bs["verts_shadowed"],
                      bs["verts_total"], bs["receivers"], bs["subdivided_gmts"],
                      bs["alpha_textures"]))
+        if shadow_only_gmts:
+            stage_gmt_dir = os.path.join(stage_root, gmt_subdir)
+            if os.path.isdir(stage_gmt_dir):
+                for fn in list(os.listdir(stage_gmt_dir)):
+                    if fn.lower() in shadow_only_gmts:
+                        try:
+                            os.remove(os.path.join(stage_gmt_dir, fn))
+                        except OSError:
+                            pass
         rc = recenter_staged_layout(stage_root, gmt_subdir, layout)
         if rc is not None:
             sx_, sy_, sz_ = rc["shift"]
