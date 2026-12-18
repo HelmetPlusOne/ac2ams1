@@ -36,21 +36,28 @@ class TrackSliceTests(unittest.TestCase):
         self.assertAlmostEqual(slices[0]["s_end"], slices[1]["s_start"], places=2)
         self.assertAlmostEqual(slices[1]["s_end"], slices[2]["s_start"], places=2)
 
-        # AMS1 multi-layout constraints: <=16 chars, distinct [:3] and [:4], no prefix overlap
+        # AMS1 multi-layout constraints: <=16 chars, shared stem prefix, sorted in part order, no prefix overlap
         ids = [s["layout_id"] for s in slices]
         lows = [s.lower() for s in ids]
         for lid in ids:
             self.assertLessEqual(len(lid), 16)
-        self.assertEqual(len({s[:3] for s in lows}), 3)
-        self.assertEqual(len({s[:4] for s in lows}), 3)
+        self.assertEqual(ids, ["targa_tas_21_p1", "targa_tas_21_p2", "targa_tas_21_p3"])
+        self.assertEqual(lows, sorted(lows))
         for i in range(3):
             for j in range(3):
                 if i != j:
                     self.assertFalse(lows[j].startswith(lows[i]))
+        for s in slices:
+            self.assertLessEqual(len(s["display_name"]), 31)
 
-        # Non-prefix VenueName values (also verify >=10 zero-padding)
+        # Zero-padded layout IDs and non-prefix <=31-char display names for >=10 parts
+        ids12 = track_slice.assign_slice_layout_ids("LongRoad", 12)
+        self.assertEqual(ids12[0], "longroad_p01")
+        self.assertEqual(ids12[-1], "longroad_p12")
+        self.assertEqual(ids12, sorted(ids12))
         names12 = track_slice.assign_slice_display_names("LongRoad", 12)
         for i in range(12):
+            self.assertLessEqual(len(names12[i]), 31)
             for j in range(12):
                 if i != j:
                     self.assertFalse(names12[j].lower().startswith(names12[i].lower()))

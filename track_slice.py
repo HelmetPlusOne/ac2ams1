@@ -18,8 +18,9 @@ Each slice gets:
     starting grid and pit stalls sit cleanly on paved tarmac.
   - Triangle-level corridor clipping in AC world space with generous lead-in
     and run-off padding (mirrors at the start, safe braking past the finish).
-  - Distinct AMS1 layout stems (<= 16 chars, unique 3- and 4-char prefixes)
-    and non-prefix VenueName display names so AMS1 lists and loads every part.
+  - Shared-prefix AMS1 layout stems (<= 16 chars, e.g. ``<stem>_p1``, ``<stem>_p2``)
+    and <= 31-char display names so AMS1 groups all parts under one top-level
+    ``VenueName`` entry in track selection.
   - Per-slice highlighted track outline PNG for AMS1 menu/loading screens.
 """
 import hashlib
@@ -37,6 +38,7 @@ DEFAULT_SLICE_LEAD_PAD = 200.0
 DEFAULT_SLICE_TAIL_PAD = 250.0
 MIN_SLICE_LENGTH_M = 250.0
 MAX_LAYOUT_ID_LENGTH = 16
+MAX_DISPLAY_NAME_LENGTH = 31
 CLOSED_PRE_START_MAX_M = 200.0
 
 # Auto-split sizing budgets for 32-bit AMS1 process memory safety.
@@ -267,39 +269,46 @@ def _snap_cut_point(pts, cum, target_s, search_radius, grid_zone=90.0):
 
 
 def assign_slice_layout_ids(track_name, count):
-    """Assign AMS1-safe layout stems (<= 16 chars) with distinct 3/4-char prefixes.
+    """Assign AMS1-safe shared-prefix layout stems (<= 16 chars, e.g. ``<stem>_p1``).
 
-    AMS1 maps loading screens via ``<layout[:4]>_LOD.jpg``, thumbnails via
-    ``<layout[:3]>Thmb.tga``, and refuses to distinguish multi-layout entries
-    that share a 4-char prefix or overlap as prefixes. Leading tags
-    (``1..9, A..Z``) guarantee distinct 3- and 4-char prefixes for up to 35
-    slices (and two-character tags beyond that), matching stock AMS1 venues
-    like ``3Monza`` / ``4Monza`` / ``JNMonza``.
+    All parts of a sliced track share the same stem prefix and sort contiguously
+    in part order (matching stock AMS1 multi-layout venues like ``Ortona1`` /
+    ``Ortona2`` or ``Virginia`` / ``VirginiaNorth``), so AMS1 groups every part
+    under the single top-level ``VenueName`` entry instead of interleaving
+    leading-digit layout names across different tracks.
     """
     clean = re.sub(r"[^A-Za-z0-9_]", "", (track_name or "").strip()).lower() or "stage"
-    tags = "123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    width = len(str(count)) if count >= 10 else 1
     ids = []
     used = set()
     for i in range(count):
         num = i + 1
-        lead = tags[i] if i < len(tags) else ("%02d" % num)
-        suffix = "_p%d" % num
-        max_mid = MAX_LAYOUT_ID_LENGTH - len(lead) - len(suffix)
-        mid = clean[:max(1, max_mid)].rstrip("_") or "s"
-        cand = "%s%s%s" % (lead, mid, suffix)
+        suffix = "_p%0*d" % (width, num)
+        max_stem = MAX_LAYOUT_ID_LENGTH - len(suffix)
+        stem = clean[:max(1, max_stem)].rstrip("_") or "s"
+        cand = "%s%s" % (stem, suffix)
         if cand.lower() in used or len(cand) > MAX_LAYOUT_ID_LENGTH:
             h = hashlib.sha1(("%s:%d" % (track_name, num)).encode("utf-8")).hexdigest()[:6]
-            cand = ("%s%s%s" % (lead, h, suffix))[:MAX_LAYOUT_ID_LENGTH]
+            cand = ("%s%s" % (h, suffix))[:MAX_LAYOUT_ID_LENGTH]
         used.add(cand.lower())
         ids.append(cand)
     return ids
 
 
 def assign_slice_display_names(track_name, count):
-    """Assign unique, non-prefix AMS1 VenueName strings for sliced parts."""
+    """Assign unique, <= 31-char AMS1 TrackName/EventName/GrandPrixName strings."""
     base = (track_name or "Track").strip() or "Track"
     width = len(str(count)) if count >= 10 else 1
-    return ["%s - Part %0*d" % (base, width, i + 1) for i in range(count)]
+    names = []
+    for i in range(count):
+        suffix = " - Part %0*d" % (width, i + 1)
+        max_base = max(1, MAX_DISPLAY_NAME_LENGTH - len(suffix))
+        short_base = (
+            base if len(base) <= max_base
+            else (base[:max_base].rstrip(" _-") or base[:max_base])
+        )
+        names.append("%s%s" % (short_base, suffix))
+    return names
 
 
 def plan_slices(pts_ac, num_slices=None, slice_length_m=None,

@@ -10,6 +10,7 @@ Converted tracks are automatically installed into the `out\` folder next to `ac2
 
 ### TBD
 
+- **Single top-level AMS1 track-list entry for split tracks**: Changed `track_slice.assign_slice_layout_ids` from GTR2-style leading-digit prefixes (`1<stem>_p1`, `2<stem>_p2`) to AMS1 shared-prefix layout IDs (`<stem>_p1`, `<stem>_p2`, zero-padded `_p01` for `>= 10` parts, `<= 16` chars) and capped `assign_slice_display_names` (`TrackName`/`EventName`/`GrandPrixName`) to `<= 31` chars while sharing `VenueName`, so all parts of a sliced track group cleanly under one top-level venue entry in AMS1's track selection list.
 - **Fixed AMS1 `.Vcr` replay → `.AIW` generation on encrypted tracks and 60 Hz replays**: Added temporary-copy GMT decryption (`ams_crypt.decrypt_files`) in `vcr_aiw.load_ams1_track_geometry` so AMS1-encrypted track and timing-gate `.GMT` files (e.g. converted tracks like `rt_misano`) load cleanly without modifying the installed track, and hardened `_detect_laps_for_slot` against sub-millisecond replay frame timestamp jitter so tiny frame intervals no longer trigger false teleport breaks.
 
 ### 14 Dec 2026
