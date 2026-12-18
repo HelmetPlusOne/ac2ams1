@@ -795,7 +795,7 @@ def _write_ams1_aiw_file(out_path, wps, wp_meta, starts, pl, pit_boxes, pit_team
     a("sector_2_length=%.6f" % sec2_len)
     a("LeftHandedPits=%d" % (1 if pl and pl["side"] < 0 else 0))
     a("FuelUse=%.6f" % max(10000.0, length * 15.0))
-    a("AIBrakingStiffness=(0.9000,0.9000,0.8500)")
+    a("AIBrakingStiffness=(1.0000,1.0000,0.9000)")
     a("slowwhenpushed=0.35")
     a("LaneSpacing=%.2f" % eff_lane_spacing)
     a("GrooveWidth=%.6f" % groove_w)
@@ -811,10 +811,11 @@ def _write_ams1_aiw_file(out_path, wps, wp_meta, starts, pl, pit_boxes, pit_team
     a("WorstTime=(0.0000)")
     a("MidTime=(0.0000)")
     a("BestTime=(0.0000)")
-    a("WorstAdjust=(0.8000)")
-    a("MidAdjust=(1.0000)")
-    a("BestAdjust=(1.1500)")
+    a("WorstAdjust=(0.8400)")
+    a("MidAdjust=(1.0500)")
+    a("BestAdjust=(1.2000)")
     a("AIRange=(%.4f)" % ai_range)
+    a("AISpec=(0.0000,0.0000,1.0000,0.0000)")
     a("AIDraftStickiness=(3.0000)")
 
     main_scores = []

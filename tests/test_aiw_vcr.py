@@ -274,6 +274,11 @@ class Ams1AiwAndVcrTests(unittest.TestCase):
             self.assertIn("[AUX]", aiw_txt)
             self.assertIn("wp_normal=(", aiw_txt)
             self.assertIn("wp_test_speed=(", aiw_txt)
+            self.assertIn("AIBrakingStiffness=(1.0000,1.0000,0.9000)", aiw_txt)
+            self.assertIn("WorstAdjust=(0.8400)", aiw_txt)
+            self.assertIn("MidAdjust=(1.0500)", aiw_txt)
+            self.assertIn("BestAdjust=(1.2000)", aiw_txt)
+            self.assertIn("AISpec=(0.0000,0.0000,1.0000,0.0000)", aiw_txt)
 
             # Missing track returns non-zero error
             bad_vcr = os.path.join(replay_dir, "missing_track.Vcr")
